@@ -1,6 +1,6 @@
 {
   "name": "@ciderjs/clasp-auth",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Manage clasp credential data to use GitHub Actions secrets",
   "main": "dist/cli.cjs",
   "exports": {
