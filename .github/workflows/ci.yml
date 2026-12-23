@@ -2,39 +2,70 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches:
+      - main
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
-  packages: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  ci:
+    name: CI (Node.js ${{ matrix.node-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [24, 26]
+
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
         with:
-          node-version: '24.x'
-          registry-url: 'https://registry.npmjs.org'
+          persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6.1.1
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v7.2.0
         with:
-          version: 11.25.0
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
 
-      - name: Install deps
+      - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Lint
-        run: pnpm check
+      - name: Run CI checks
+        run: pnpm run ci
 
-      - name: Build
-        run: pnpm build
-
-      - name: Test
-        run: pnpm test
+      - name: Verify npm tarball hygiene
+        if: matrix.node-version == 24
+        run: |
+          PACK_JSON="$(npm pack --dry-run --json --ignore-scripts)"
+          node -e '
+            const data = JSON.parse(process.argv[1]);
+            const files = data[0].files.map((f) => f.path);
+            const forbidden = files.filter((p) =>
+              p === "AGENTS.md" ||
+              p.startsWith(".ai/") ||
+              p.startsWith(".agents/") ||
+              p.startsWith(".agent/") ||
+              p.startsWith(".docs/") ||
+              p.startsWith(".local/") ||
+              p.startsWith("scripts/") ||
+              p.startsWith("tests/") ||
+              p.startsWith("src/")
+            );
+            if (forbidden.length > 0) {
+              console.error("Forbidden files found in npm tarball:", forbidden);
+              process.exit(1);
+            }
+            console.log("Tarball clean (" + files.length + " files).");
+          ' "$PACK_JSON"
