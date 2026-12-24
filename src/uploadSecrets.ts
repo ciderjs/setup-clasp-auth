@@ -88,7 +88,7 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
     );
     process.exit(1);
   }
-  if (claspSecretKey === SECRET_KEY) {
+  if (claspSecretKey.toUpperCase() === SECRET_KEY) {
     console.error(
       `❌ Secret name "${SECRET_KEY}" is reserved for .clasprc.json and cannot be used for clasp project config.`,
     );
@@ -118,14 +118,31 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
   const envArgs = options?.env ? ['--env', options.env] : [];
   const envSuffix = options?.env ? ` [env: ${options.env}]` : '';
 
-  // .clasprc.json のアップロード
+  // .clasprc.json の読み込み・エンコード
   // 再JSON化することでフラット化
   const content = JSON.stringify(
     JSON.parse(readFileSync(clasprcPath, 'utf8').trim()),
   );
-  // base64 にエンコード
   const encoded = Buffer.from(content, 'utf8').toString('base64');
 
+  // .clasp.json が存在する場合はアップロード前に読み込み・JSON検証を行う
+  let claspJsonEncoded: string | undefined;
+  if (claspJsonExists) {
+    try {
+      const claspJsonContent = JSON.stringify(
+        JSON.parse(readFileSync(claspJsonPath, 'utf8').trim()),
+      );
+      claspJsonEncoded = Buffer.from(claspJsonContent, 'utf8').toString(
+        'base64',
+      );
+    } catch (e) {
+      console.error(`❌ Invalid JSON in ${claspFileName}. Aborting upload.`);
+      if (e instanceof Error) console.error(e.message);
+      process.exit(1);
+    }
+  }
+
+  // .clasprc.json のアップロード
   try {
     runGhCommand(
       ['secret', 'set', SECRET_KEY, '-R', repo, ...envArgs],
@@ -142,14 +159,7 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
   }
 
   // .clasp.json のアップロード
-  if (claspJsonExists) {
-    const claspJsonContent = JSON.stringify(
-      JSON.parse(readFileSync(claspJsonPath, 'utf8').trim()),
-    );
-    const claspJsonEncoded = Buffer.from(claspJsonContent, 'utf8').toString(
-      'base64',
-    );
-
+  if (claspJsonEncoded !== undefined) {
     try {
       runGhCommand(
         ['secret', 'set', claspSecretKey, '-R', repo, ...envArgs],
@@ -186,7 +196,7 @@ export function deleteSecrets(repo: string, options?: DeleteOptions) {
       );
       process.exit(1);
     }
-    if (options.secretName === SECRET_KEY) {
+    if (options.secretName.toUpperCase() === SECRET_KEY) {
       console.error(
         `❌ Secret name "${SECRET_KEY}" is reserved and cannot be deleted via --secret-name. Omit --secret-name to delete all clasp secrets.`,
       );

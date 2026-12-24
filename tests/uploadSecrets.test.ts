@@ -272,13 +272,32 @@ describe('uploadSecrets', () => {
       expect(mockExit).toHaveBeenCalledWith(1);
     });
 
-    test('should exit with code 1 when secretName collides with CLASPRC_JSON', () => {
+    test('should exit with code 1 when secretName collides with CLASPRC_JSON (case-insensitive)', () => {
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      for (const reserved of ['CLASPRC_JSON', 'clasprc_json', 'Clasprc_Json']) {
+        expect(() =>
+          uploadSecrets('owner/repo', { secretName: reserved }),
+        ).toThrow('process.exit called');
+      }
+      expect(mockExit).toHaveBeenCalledTimes(3);
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(spawnSync).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 before uploading CLASPRC_JSON when claspFile has invalid JSON', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync)
+        .mockReturnValueOnce(JSON.stringify({ token: { access_token: 't' } }))
+        .mockReturnValueOnce('{ invalid json');
       const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
         throw new Error('process.exit called');
       });
 
       expect(() =>
-        uploadSecrets('owner/repo', { secretName: 'CLASPRC_JSON' }),
+        uploadSecrets('owner/repo', { claspFile: '.clasp-broken.json' }),
       ).toThrow('process.exit called');
       expect(mockExit).toHaveBeenCalledWith(1);
       expect(spawnSync).not.toHaveBeenCalled();
@@ -354,14 +373,17 @@ describe('uploadSecrets', () => {
       );
     });
 
-    test('should exit with code 1 when secretName is reserved CLASPRC_JSON', () => {
+    test('should exit with code 1 when secretName is reserved CLASPRC_JSON (case-insensitive)', () => {
       const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
         throw new Error('process.exit called');
       });
 
-      expect(() =>
-        deleteSecrets('owner/repo', { secretName: 'CLASPRC_JSON' }),
-      ).toThrow('process.exit called');
+      for (const reserved of ['CLASPRC_JSON', 'clasprc_json', 'Clasprc_Json']) {
+        expect(() =>
+          deleteSecrets('owner/repo', { secretName: reserved }),
+        ).toThrow('process.exit called');
+      }
+      expect(mockExit).toHaveBeenCalledTimes(3);
       expect(mockExit).toHaveBeenCalledWith(1);
       expect(spawnSync).not.toHaveBeenCalled();
     });
