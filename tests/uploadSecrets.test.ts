@@ -271,6 +271,33 @@ describe('uploadSecrets', () => {
       ).toThrow('process.exit called');
       expect(mockExit).toHaveBeenCalledWith(1);
     });
+
+    test('should exit with code 1 when secretName collides with CLASPRC_JSON', () => {
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      expect(() =>
+        uploadSecrets('owner/repo', { secretName: 'CLASPRC_JSON' }),
+      ).toThrow('process.exit called');
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(spawnSync).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 when explicit claspFile does not exist', () => {
+      vi.mocked(fs.existsSync)
+        .mockReturnValueOnce(true) // .clasprc.json
+        .mockReturnValueOnce(false); // .clasp-typo.json
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      expect(() =>
+        uploadSecrets('owner/repo', { claspFile: '.clasp-typo.json' }),
+      ).toThrow('process.exit called');
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(spawnSync).not.toHaveBeenCalled();
+    });
   });
 
   describe('deleteSecrets', () => {
@@ -325,6 +352,18 @@ describe('uploadSecrets', () => {
         ['secret', 'delete', 'CLASP_JSON_DEV', '-R', 'owner/repo'],
         expect.anything(),
       );
+    });
+
+    test('should exit with code 1 when secretName is reserved CLASPRC_JSON', () => {
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      expect(() =>
+        deleteSecrets('owner/repo', { secretName: 'CLASPRC_JSON' }),
+      ).toThrow('process.exit called');
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(spawnSync).not.toHaveBeenCalled();
     });
 
     test('should pass --env option to gh secret delete', () => {

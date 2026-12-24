@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import * as os from "os";
 import os$1, { EOL } from "os";
 import * as crypto from "crypto";
@@ -16548,7 +16548,7 @@ function resolveSafeClaspJsonPath(workspace, claspJsonRelPath) {
 	const workspaceRoot = resolve(workspace);
 	const resolvedTarget = resolve(workspaceRoot, trimmed);
 	const rel = relative(workspaceRoot, resolvedTarget);
-	if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error(`clasp_json_path must resolve inside the workspace: "${claspJsonRelPath}"`);
+	if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error(`clasp_json_path must resolve inside the workspace: "${claspJsonRelPath}"`);
 	return resolvedTarget;
 }
 function restoreClaspAuth() {
@@ -16576,20 +16576,17 @@ function restoreClaspAuth() {
 		if (error instanceof Error) setFailed(error.message);
 	}
 }
-function cleanupClaspAuth() {
+function removeFileIfExists(filePath) {
+	if (!filePath || !existsSync(filePath)) return;
 	try {
-		const clasprcPath = getState("clasprc_path");
-		if (clasprcPath && existsSync(clasprcPath)) {
-			unlinkSync(clasprcPath);
-			info(`🗑️ Cleaned up ${clasprcPath}`);
-		}
-		const claspJsonPath = getState("clasp_json_path");
-		if (claspJsonPath && existsSync(claspJsonPath)) {
-			unlinkSync(claspJsonPath);
-			info(`🗑️ Cleaned up ${claspJsonPath}`);
-		}
+		unlinkSync(filePath);
+		info(`🗑️ Cleaned up ${filePath}`);
 	} catch (error) {
-		if (error instanceof Error) warning(`Failed to clean up: ${error.message}`);
+		if (error instanceof Error) warning(`Failed to clean up ${filePath}: ${error.message}`);
 	}
+}
+function cleanupClaspAuth() {
+	removeFileIfExists(getState("clasprc_path"));
+	removeFileIfExists(getState("clasp_json_path"));
 }
 export { cleanupClaspAuth, restoreClaspAuth };

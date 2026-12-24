@@ -51,10 +51,19 @@ describe('action/lib', () => {
       expect(
         resolveSafeClaspJsonPath(workspace, 'apps/gas/.clasp-dev.json'),
       ).toBe(path.join(workspace, 'apps', 'gas', '.clasp-dev.json'));
+      expect(resolveSafeClaspJsonPath(workspace, '..config.json')).toBe(
+        path.join(workspace, '..config.json'),
+      );
+      expect(
+        resolveSafeClaspJsonPath(workspace, '..configs/.clasp-prod.json'),
+      ).toBe(path.join(workspace, '..configs', '.clasp-prod.json'));
     });
 
     test('rejects path traversal and absolute paths', () => {
       const workspace = path.resolve('/mock/workspace');
+      expect(() => resolveSafeClaspJsonPath(workspace, '..')).toThrow(
+        /inside the workspace/,
+      );
       expect(() =>
         resolveSafeClaspJsonPath(workspace, '../outside.json'),
       ).toThrow(/inside the workspace/);
@@ -174,6 +183,25 @@ describe('action/lib', () => {
       cleanupClaspAuth();
 
       expect(fs.unlinkSync).toHaveBeenCalledWith('/home/user/.clasprc.json');
+      expect(fs.unlinkSync).toHaveBeenCalledWith('/workspace/.clasp-prod.json');
+    });
+
+    test('continues cleaning up clasp_json_path even if clasprc_path removal fails', () => {
+      vi.mocked(core.getState).mockImplementation((name: string) => {
+        if (name === 'clasprc_path') return '/home/user/.clasprc.json';
+        if (name === 'clasp_json_path') return '/workspace/.clasp-prod.json';
+        return '';
+      });
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.unlinkSync).mockImplementationOnce(() => {
+        throw new Error('EACCES');
+      });
+
+      cleanupClaspAuth();
+
+      expect(core.warning).toHaveBeenCalledWith(
+        expect.stringContaining('EACCES'),
+      );
       expect(fs.unlinkSync).toHaveBeenCalledWith('/workspace/.clasp-prod.json');
     });
   });

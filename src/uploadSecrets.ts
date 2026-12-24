@@ -88,11 +88,30 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
     );
     process.exit(1);
   }
+  if (claspSecretKey === SECRET_KEY) {
+    console.error(
+      `❌ Secret name "${SECRET_KEY}" is reserved for .clasprc.json and cannot be used for clasp project config.`,
+    );
+    process.exit(1);
+  }
 
   const clasprcPath = getClasprcPath();
 
   if (!existsSync(clasprcPath)) {
     console.error('No .clasprc.json found. Run `clasp login` first.');
+    process.exit(1);
+  }
+
+  const claspFileName = options?.claspFile || '.clasp.json';
+  const claspJsonPath = getClaspJsonPath(
+    options?.projectDir,
+    options?.claspFile,
+  );
+  const claspJsonExists = existsSync(claspJsonPath);
+  if (options?.claspFile && !claspJsonExists) {
+    console.error(
+      `❌ Specified clasp file not found: ${claspFileName}. Aborting upload.`,
+    );
     process.exit(1);
   }
 
@@ -123,12 +142,7 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
   }
 
   // .clasp.json のアップロード
-  const claspFileName = options?.claspFile || '.clasp.json';
-  const claspJsonPath = getClaspJsonPath(
-    options?.projectDir,
-    options?.claspFile,
-  );
-  if (existsSync(claspJsonPath)) {
+  if (claspJsonExists) {
     const claspJsonContent = JSON.stringify(
       JSON.parse(readFileSync(claspJsonPath, 'utf8').trim()),
     );
@@ -169,6 +183,12 @@ export function deleteSecrets(repo: string, options?: DeleteOptions) {
     if (!validateSecretName(options.secretName)) {
       console.error(
         `❌ Invalid secret name: "${options.secretName}". Secret names may only contain alphanumeric characters and underscores, and cannot start with a number.`,
+      );
+      process.exit(1);
+    }
+    if (options.secretName === SECRET_KEY) {
+      console.error(
+        `❌ Secret name "${SECRET_KEY}" is reserved and cannot be deleted via --secret-name. Omit --secret-name to delete all clasp secrets.`,
       );
       process.exit(1);
     }

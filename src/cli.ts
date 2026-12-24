@@ -203,6 +203,10 @@ program
     const claspJsonPath = getClaspJsonPath(options.projectDir, options.file);
 
     if (!existsSync(claspJsonPath)) {
+      if (options.file) {
+        console.error(`❌ Specified clasp file not found: ${claspFileName}`);
+        process.exit(1);
+      }
       console.log(`ℹ️  No ${claspFileName} found, skipping validation`);
       return;
     }

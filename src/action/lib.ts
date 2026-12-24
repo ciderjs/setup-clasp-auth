@@ -6,7 +6,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as core from '@actions/core';
 
 export function resolveSafeClaspJsonPath(
@@ -27,7 +27,7 @@ export function resolveSafeClaspJsonPath(
   const resolvedTarget = resolve(workspaceRoot, trimmed);
   const rel = relative(workspaceRoot, resolvedTarget);
 
-  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new Error(
       `clasp_json_path must resolve inside the workspace: "${claspJsonRelPath}"`,
     );
@@ -76,23 +76,22 @@ export function restoreClaspAuth(): void {
   }
 }
 
-export function cleanupClaspAuth(): void {
+function removeFileIfExists(filePath: string): void {
+  if (!filePath || !existsSync(filePath)) {
+    return;
+  }
   try {
-    const clasprcPath = core.getState('clasprc_path');
-    if (clasprcPath && existsSync(clasprcPath)) {
-      unlinkSync(clasprcPath);
-      core.info(`🗑️ Cleaned up ${clasprcPath}`);
-    }
-
-    const claspJsonPath = core.getState('clasp_json_path');
-    if (claspJsonPath && existsSync(claspJsonPath)) {
-      unlinkSync(claspJsonPath);
-      core.info(`🗑️ Cleaned up ${claspJsonPath}`);
-    }
+    unlinkSync(filePath);
+    core.info(`🗑️ Cleaned up ${filePath}`);
   } catch (error) {
     // post アクションでの失敗はワークフロー全体を失敗にしない
     if (error instanceof Error) {
-      core.warning(`Failed to clean up: ${error.message}`);
+      core.warning(`Failed to clean up ${filePath}: ${error.message}`);
     }
   }
+}
+
+export function cleanupClaspAuth(): void {
+  removeFileIfExists(core.getState('clasprc_path'));
+  removeFileIfExists(core.getState('clasp_json_path'));
 }
