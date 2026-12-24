@@ -12,9 +12,19 @@ export function getClasprcPath(): string {
   return path.join(homeDir, '.clasprc.json');
 }
 
-export function getClaspJsonPath(projectDir?: string): string {
+export function getClaspJsonPath(
+  projectDir?: string,
+  claspFile?: string,
+): string {
   const dir = projectDir || process.cwd();
-  return path.join(dir, '.clasp.json');
+  const file = claspFile || '.clasp.json';
+  return path.isAbsolute(file) ? file : path.join(dir, file);
+}
+
+const VALID_SECRET_NAME_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export function validateSecretName(name: string): boolean {
+  return VALID_SECRET_NAME_REGEX.test(name);
 }
 
 export function encodeToBase64(content: string): string {

@@ -5,8 +5,10 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   checkRepoAccess,
   deleteSecrets,
+  isClaspSecretName,
   uploadSecrets,
 } from '../src/uploadSecrets';
+import { validateSecretName } from '../src/utils';
 
 vi.mock('node:child_process', () => ({
   spawnSync: vi.fn(),
@@ -196,6 +198,79 @@ describe('uploadSecrets', () => {
         path.join('/custom/project', '.clasp.json'),
       );
     });
+
+    test('should upload custom claspFile with custom secretName', () => {
+      const clasprcData = { token: { access_token: 'token' } };
+      const claspJsonData = { scriptId: 'prod-id' };
+
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync)
+        .mockReturnValueOnce(JSON.stringify(clasprcData))
+        .mockReturnValueOnce(JSON.stringify(claspJsonData));
+
+      mockSpawn({ status: 0 });
+
+      uploadSecrets('owner/repo', {
+        projectDir: '/custom/project',
+        claspFile: '.clasp-prod.json',
+        secretName: 'CLASP_JSON_PROD',
+      });
+
+      expect(fs.existsSync).toHaveBeenCalledWith(
+        path.join('/custom/project', '.clasp-prod.json'),
+      );
+      expect(spawnSync).toHaveBeenCalledTimes(2);
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['secret', 'set', 'CLASPRC_JSON', '-R', 'owner/repo'],
+        expect.objectContaining({ input: expect.any(String) }),
+      );
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['secret', 'set', 'CLASP_JSON_PROD', '-R', 'owner/repo'],
+        expect.objectContaining({ input: expect.any(String) }),
+      );
+    });
+
+    test('should pass --env option to gh secret set when env is provided', () => {
+      const clasprcData = { token: { access_token: 'token' } };
+      const claspJsonData = { scriptId: 'dev-id' };
+
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync)
+        .mockReturnValueOnce(JSON.stringify(clasprcData))
+        .mockReturnValueOnce(JSON.stringify(claspJsonData));
+
+      mockSpawn({ status: 0 });
+
+      uploadSecrets('owner/repo', {
+        claspFile: '.clasp-dev.json',
+        env: 'dev',
+      });
+
+      expect(spawnSync).toHaveBeenCalledTimes(2);
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['secret', 'set', 'CLASPRC_JSON', '-R', 'owner/repo', '--env', 'dev'],
+        expect.objectContaining({ input: expect.any(String) }),
+      );
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['secret', 'set', 'CLASP_JSON', '-R', 'owner/repo', '--env', 'dev'],
+        expect.objectContaining({ input: expect.any(String) }),
+      );
+    });
+
+    test('should exit with code 1 when secretName is invalid', () => {
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      expect(() =>
+        uploadSecrets('owner/repo', { secretName: 'INVALID-NAME' }),
+      ).toThrow('process.exit called');
+      expect(mockExit).toHaveBeenCalledWith(1);
+    });
   });
 
   describe('deleteSecrets', () => {
@@ -237,6 +312,63 @@ describe('uploadSecrets', () => {
       expect(consoleWarnSpy).toHaveBeenCalledWith(
         '❌ Failed to delete CLASP_JSON from GitHub Secrets (may not exist)',
       );
+    });
+
+    test('should delete only custom secretName when specified (keeping CLASPRC_JSON)', () => {
+      mockSpawn({ status: 0 });
+
+      deleteSecrets('owner/repo', { secretName: 'CLASP_JSON_DEV' });
+
+      expect(spawnSync).toHaveBeenCalledTimes(1);
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['secret', 'delete', 'CLASP_JSON_DEV', '-R', 'owner/repo'],
+        expect.anything(),
+      );
+    });
+
+    test('should pass --env option to gh secret delete', () => {
+      mockSpawn({ status: 0 });
+
+      deleteSecrets('owner/repo', { env: 'prod' });
+
+      expect(spawnSync).toHaveBeenCalledTimes(2);
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        [
+          'secret',
+          'delete',
+          'CLASPRC_JSON',
+          '-R',
+          'owner/repo',
+          '--env',
+          'prod',
+        ],
+        expect.anything(),
+      );
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['secret', 'delete', 'CLASP_JSON', '-R', 'owner/repo', '--env', 'prod'],
+        expect.anything(),
+      );
+    });
+  });
+
+  describe('secret name helpers', () => {
+    test('isClaspSecretName matches CLASPRC_JSON, CLASP_JSON, and CLASP_JSON_*', () => {
+      expect(isClaspSecretName('CLASPRC_JSON')).toBe(true);
+      expect(isClaspSecretName('CLASP_JSON')).toBe(true);
+      expect(isClaspSecretName('CLASP_JSON_DEV')).toBe(true);
+      expect(isClaspSecretName('CLASP_JSON_PROD')).toBe(true);
+      expect(isClaspSecretName('OTHER_SECRET')).toBe(false);
+    });
+
+    test('validateSecretName enforces GitHub secret naming rules', () => {
+      expect(validateSecretName('CLASP_JSON_PROD')).toBe(true);
+      expect(validateSecretName('_PRIVATE_KEY')).toBe(true);
+      expect(validateSecretName('1INVALID')).toBe(false);
+      expect(validateSecretName('CLASP-JSON')).toBe(false);
+      expect(validateSecretName('')).toBe(false);
     });
   });
 

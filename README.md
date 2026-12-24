@@ -32,16 +32,16 @@ Google Apps Script (GAS) を GitHub Actions で CI/CD するための **clasp �
 ## ✨ Features
 
 - **CLI**
-  - `upload`: ローカルの `~/.clasprc.json` を `CLASPRC_JSON` として、カレントディレクトリの `.clasp.json` を `CLASP_JSON` として GitHub Secrets にアップロード
-  - `delete`: 登録済みの Secret（`CLASPRC_JSON`・`CLASP_JSON`）を削除
-  - `list`: 登録済みの clasp 関連 Secret を一覧表示
-  - `verify`: ローカルの `~/.clasprc.json` と `.clasp.json` のフォーマットを検証
+  - `upload`: ローカルの `~/.clasprc.json` を `CLASPRC_JSON` として、`.clasp.json`（`-f` でファイル変更可）を `CLASP_JSON`（`-s` で Secret 名変更可）として GitHub Secrets にアップロード
+  - `delete`: 登録済みの Secret（`CLASPRC_JSON`・`CLASP_JSON`、`-s` 指定時はその Secret のみ）を削除
+  - `list`: 登録済みの clasp 関連 Secret（`CLASPRC_JSON`・`CLASP_JSON`・`CLASP_JSON_*`）を一覧表示
+  - `verify`: ローカルの `~/.clasprc.json` と `.clasp.json`（`-f` で指定可）のフォーマットを検証
   - `--yes` オプションで確認プロンプトをスキップ可能
-  - `--project-dir <path>` オプションで `.clasp.json` の探索ディレクトリを指定可能
+  - `--project-dir <path>` / `--file <path>` / `--secret-name <name>` / `--env <name>` オプションでマルチ環境（dev / prod）や GitHub Environments に対応
   - 実行前に **リポジトリの存在確認** と **編集権限チェック** を自動で行う
 
 - **GitHub Action**
-  - Secrets（`CLASPRC_JSON`・`CLASP_JSON`）から各ファイルを復元し、CI/CD 環境で `clasp push` を実行可能にする
+  - Secrets（`CLASPRC_JSON`・`CLASP_JSON` 等）から各ファイルを復元し、CI/CD 環境で `clasp push` を実行可能にする（`clasp_json_path` で `.clasp-dev.json` / `.clasp-prod.json` などへの復元先指定に対応）
   - ワークフロー終了後の **post アクション**で両ファイルを自動削除（クリーンアップ）
   - 復元ファイルのパーミッションを `0600` に設定し、同一ランナー上の他プロセスから保護
 
@@ -130,10 +130,12 @@ Workflow 内で Secret をファイルに復元し、`clasp` が利用できる�
            node-version: 20
 
 +      - name: Setup clasp auth
-+        uses: ciderjs/setup-clasp-auth@v0.4.0
++        uses: ciderjs/setup-clasp-auth@v0.5.0
 +        with:
 +          clasprc_json: ${{ secrets.CLASPRC_JSON }}
 +          clasp_json: ${{ secrets.CLASP_JSON }}
++          # マルチ環境でファイル名を変える場合（省略時は .clasp.json）
++          # clasp_json_path: .clasp-prod.json
 
        - name: Install clasp
          run: npm install -g @google/clasp
@@ -157,6 +159,35 @@ clasp-auth upload myorg/private-gas-project
 
 # GitHub Actions で使用
 # (workflow 例を参照)
+```
+
+### マルチ環境（dev / prod）での利用
+
+#### パターン A: Repository Secrets にサフィックスを付ける（GitHub Free Private リポジトリ対応）
+
+```bash
+# ローカルから dev / prod それぞれの設定ファイルをアップロード
+npx @ciderjs/clasp-auth upload myorg/my-gas-app -f .clasp-dev.json -s CLASP_JSON_DEV
+npx @ciderjs/clasp-auth upload myorg/my-gas-app -f .clasp-prod.json -s CLASP_JSON_PROD
+```
+
+```yaml
+- name: Setup clasp auth (prod)
+  uses: ciderjs/setup-clasp-auth@v0.5.0
+  with:
+    clasprc_json: ${{ secrets.CLASPRC_JSON }}
+    clasp_json: ${{ secrets.CLASP_JSON_PROD }}
+    clasp_json_path: .clasp-prod.json
+
+- name: Push to GAS (prod)
+  run: npx clasp -P .clasp-prod.json push
+```
+
+#### パターン B: GitHub Environments を使用する
+
+```bash
+npx @ciderjs/clasp-auth upload myorg/my-gas-app -f .clasp-dev.json --env dev
+npx @ciderjs/clasp-auth upload myorg/my-gas-app -f .clasp-prod.json --env prod
 ```
 
 ### 複数プロジェクトの管理

@@ -2,7 +2,12 @@
 
 // execSync, existsSync, readFileSync の import は削除または整理
 import { existsSync, readFileSync } from 'node:fs';
-import { getClaspJsonPath, getClasprcPath, runGhCommand } from './utils'; // 作成した関数をインポート
+import {
+  getClaspJsonPath,
+  getClasprcPath,
+  runGhCommand,
+  validateSecretName,
+} from './utils';
 
 export function checkRepoAccess(repo: string): {
   exists: boolean;
@@ -52,19 +57,47 @@ export const CLASP_JSON_SECRET_KEY = 'CLASP_JSON';
 
 export interface UploadOptions {
   projectDir?: string | undefined;
+  claspFile?: string | undefined;
+  secretName?: string | undefined;
+  env?: string | undefined;
+}
+
+export interface DeleteOptions {
+  secretName?: string | undefined;
+  env?: string | undefined;
+}
+
+export function isClaspSecretName(name: string): boolean {
+  return (
+    name === SECRET_KEY ||
+    name === CLASP_JSON_SECRET_KEY ||
+    name.startsWith(`${CLASP_JSON_SECRET_KEY}_`)
+  );
 }
 
 /**
  * ~/.clasprc.json を読み込み、JSON文字列として GitHub Secrets に登録する
- * projectDir が指定されている場合、そのディレクトリの .clasp.json も CLASP_JSON として登録する
+ * .clasp.json（または claspFile で指定されたファイル）が存在する場合、
+ * CLASP_JSON（または secretName で指定された名前）として登録する
  */
 export function uploadSecrets(repo: string, options?: UploadOptions) {
+  const claspSecretKey = options?.secretName || CLASP_JSON_SECRET_KEY;
+  if (!validateSecretName(claspSecretKey)) {
+    console.error(
+      `❌ Invalid secret name: "${claspSecretKey}". Secret names may only contain alphanumeric characters and underscores, and cannot start with a number.`,
+    );
+    process.exit(1);
+  }
+
   const clasprcPath = getClasprcPath();
 
   if (!existsSync(clasprcPath)) {
     console.error('No .clasprc.json found. Run `clasp login` first.');
     process.exit(1);
   }
+
+  const envArgs = options?.env ? ['--env', options.env] : [];
+  const envSuffix = options?.env ? ` [env: ${options.env}]` : '';
 
   // .clasprc.json のアップロード
   // 再JSON化することでフラット化
@@ -75,9 +108,14 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
   const encoded = Buffer.from(content, 'utf8').toString('base64');
 
   try {
-    runGhCommand(['secret', 'set', SECRET_KEY, '-R', repo], encoded);
+    runGhCommand(
+      ['secret', 'set', SECRET_KEY, '-R', repo, ...envArgs],
+      encoded,
+    );
 
-    console.log(`✅ Uploaded .clasprc.json to GitHub Secrets (${SECRET_KEY})`);
+    console.log(
+      `✅ Uploaded .clasprc.json to GitHub Secrets (${SECRET_KEY})${envSuffix}`,
+    );
   } catch (e) {
     console.error('❌ Failed to upload .clasprc.json to GitHub Secrets');
     if (e instanceof Error) console.error(e.message);
@@ -85,7 +123,11 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
   }
 
   // .clasp.json のアップロード
-  const claspJsonPath = getClaspJsonPath(options?.projectDir);
+  const claspFileName = options?.claspFile || '.clasp.json';
+  const claspJsonPath = getClaspJsonPath(
+    options?.projectDir,
+    options?.claspFile,
+  );
   if (existsSync(claspJsonPath)) {
     const claspJsonContent = JSON.stringify(
       JSON.parse(readFileSync(claspJsonPath, 'utf8').trim()),
@@ -96,31 +138,66 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
 
     try {
       runGhCommand(
-        ['secret', 'set', CLASP_JSON_SECRET_KEY, '-R', repo],
+        ['secret', 'set', claspSecretKey, '-R', repo, ...envArgs],
         claspJsonEncoded,
       );
 
       console.log(
-        `✅ Uploaded .clasp.json to GitHub Secrets (${CLASP_JSON_SECRET_KEY})`,
+        `✅ Uploaded ${claspFileName} to GitHub Secrets (${claspSecretKey})${envSuffix}`,
       );
     } catch (e) {
-      console.error('❌ Failed to upload .clasp.json to GitHub Secrets');
+      console.error(`❌ Failed to upload ${claspFileName} to GitHub Secrets`);
       if (e instanceof Error) console.error(e.message);
       process.exit(1);
     }
   } else {
-    console.log('ℹ️  No .clasp.json found, skipping CLASP_JSON upload');
+    console.log(
+      `ℹ️  No ${claspFileName} found, skipping ${claspSecretKey} upload`,
+    );
   }
 }
 
 /**
  * Secrets を削除する
+ * secretName が明示指定された場合はその Secret のみを削除し、CLASPRC_JSON は保護する
  */
-export function deleteSecrets(repo: string) {
-  try {
-    runGhCommand(['secret', 'delete', SECRET_KEY, '-R', repo]);
+export function deleteSecrets(repo: string, options?: DeleteOptions) {
+  const envArgs = options?.env ? ['--env', options.env] : [];
+  const envSuffix = options?.env ? ` [env: ${options.env}]` : '';
 
-    console.log(`🗑️ Deleted ${SECRET_KEY} from GitHub Secrets`);
+  if (options?.secretName) {
+    if (!validateSecretName(options.secretName)) {
+      console.error(
+        `❌ Invalid secret name: "${options.secretName}". Secret names may only contain alphanumeric characters and underscores, and cannot start with a number.`,
+      );
+      process.exit(1);
+    }
+
+    try {
+      runGhCommand([
+        'secret',
+        'delete',
+        options.secretName,
+        '-R',
+        repo,
+        ...envArgs,
+      ]);
+
+      console.log(
+        `🗑️ Deleted ${options.secretName} from GitHub Secrets${envSuffix}`,
+      );
+    } catch {
+      console.warn(
+        `❌ Failed to delete ${options.secretName} from GitHub Secrets (may not exist)`,
+      );
+    }
+    return;
+  }
+
+  try {
+    runGhCommand(['secret', 'delete', SECRET_KEY, '-R', repo, ...envArgs]);
+
+    console.log(`🗑️ Deleted ${SECRET_KEY} from GitHub Secrets${envSuffix}`);
   } catch {
     console.warn(
       `❌ Failed to delete ${SECRET_KEY} from GitHub Secrets (may not exist)`,
@@ -128,9 +205,18 @@ export function deleteSecrets(repo: string) {
   }
 
   try {
-    runGhCommand(['secret', 'delete', CLASP_JSON_SECRET_KEY, '-R', repo]);
+    runGhCommand([
+      'secret',
+      'delete',
+      CLASP_JSON_SECRET_KEY,
+      '-R',
+      repo,
+      ...envArgs,
+    ]);
 
-    console.log(`🗑️ Deleted ${CLASP_JSON_SECRET_KEY} from GitHub Secrets`);
+    console.log(
+      `🗑️ Deleted ${CLASP_JSON_SECRET_KEY} from GitHub Secrets${envSuffix}`,
+    );
   } catch {
     console.warn(
       `❌ Failed to delete ${CLASP_JSON_SECRET_KEY} from GitHub Secrets (may not exist)`,

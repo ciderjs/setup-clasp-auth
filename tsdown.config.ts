@@ -17,15 +17,15 @@ export default defineConfig([
   },
   {
     entry: {
-      'action/main': 'src/action/main.ts',
-      'action/post': 'src/action/post.ts',
+      main: 'src/action/main.ts',
+      post: 'src/action/post.ts',
     },
-    outDir: 'dist',
+    outDir: 'dist/action',
     format: ['esm'],
     platform: 'node',
     fixedExtension: true,
     dts: false,
-    clean: false,
+    clean: true,
     deps: {
       alwaysBundle: [/.*/],
     },

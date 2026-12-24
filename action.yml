@@ -12,6 +12,10 @@ inputs:
     description: "Base64-encoded .clasp.json content (from CLASP_JSON secret). Optional."
     required: false
     default: ""
+  clasp_json_path:
+    description: "Relative path in workspace to restore .clasp.json (default: .clasp.json). Optional."
+    required: false
+    default: ".clasp.json"
 runs:
   using: "node24"
   main: "dist/action/main.mjs"
