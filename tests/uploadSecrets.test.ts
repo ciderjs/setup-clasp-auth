@@ -287,6 +287,20 @@ describe('uploadSecrets', () => {
       expect(spawnSync).not.toHaveBeenCalled();
     });
 
+    test('should exit with code 1 when .clasprc.json has invalid JSON', () => {
+      vi.mocked(fs.existsSync)
+        .mockReturnValueOnce(true) // .clasprc.json
+        .mockReturnValueOnce(false); // .clasp.json
+      vi.mocked(fs.readFileSync).mockReturnValueOnce('{ broken clasprc json');
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      expect(() => uploadSecrets('owner/repo')).toThrow('process.exit called');
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(spawnSync).not.toHaveBeenCalled();
+    });
+
     test('should exit with code 1 before uploading CLASPRC_JSON when claspFile has invalid JSON', () => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync)

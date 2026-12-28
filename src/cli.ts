@@ -167,6 +167,7 @@ program
     } catch (e) {
       console.error('❌ Failed to list secrets');
       if (process.env.DEBUG) console.error(e);
+      process.exit(1);
     }
   });
 
