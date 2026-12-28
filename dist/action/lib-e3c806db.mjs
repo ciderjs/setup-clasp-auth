@@ -16551,11 +16551,25 @@ function resolveSafeClaspJsonPath(workspace, claspJsonRelPath) {
 	if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error(`clasp_json_path must resolve inside the workspace: "${claspJsonRelPath}"`);
 	return resolvedTarget;
 }
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+function decodeBase64Json(input, inputName) {
+	const normalized = input.replace(/\s+/g, "");
+	if (!normalized || !BASE64_PATTERN.test(normalized)) throw new Error(`Invalid Base64 format in "${inputName}"`);
+	const decoded = Buffer.from(normalized, "base64").toString("utf8");
+	let parsed;
+	try {
+		parsed = JSON.parse(decoded);
+	} catch {
+		throw new Error(`Decoded "${inputName}" is not valid JSON`);
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`Decoded "${inputName}" must be a JSON object`);
+	return decoded;
+}
 function restoreClaspAuth() {
 	try {
 		const clasprcJson = getInput("clasprc_json", { required: true });
 		const clasprcPath = join(homedir(), ".clasprc.json");
-		const clasprcDecoded = Buffer.from(clasprcJson, "base64").toString("utf8");
+		const clasprcDecoded = decodeBase64Json(clasprcJson, "clasprc_json");
 		writeFileSync(clasprcPath, clasprcDecoded, "utf8");
 		chmodSync(clasprcPath, 384);
 		info(`✅ Restored .clasprc.json to ${clasprcPath}`);
@@ -16565,7 +16579,7 @@ function restoreClaspAuth() {
 			const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
 			const claspJsonRelPath = getInput("clasp_json_path") || ".clasp.json";
 			const claspJsonPath = resolveSafeClaspJsonPath(workspace, claspJsonRelPath);
-			const claspJsonDecoded = Buffer.from(claspJson, "base64").toString("utf8");
+			const claspJsonDecoded = decodeBase64Json(claspJson, "clasp_json");
 			mkdirSync(dirname(claspJsonPath), { recursive: true });
 			writeFileSync(claspJsonPath, claspJsonDecoded, "utf8");
 			chmodSync(claspJsonPath, 384);
@@ -16574,6 +16588,7 @@ function restoreClaspAuth() {
 		}
 	} catch (error) {
 		if (error instanceof Error) setFailed(error.message);
+		else setFailed(String(error));
 	}
 }
 function removeFileIfExists(filePath) {

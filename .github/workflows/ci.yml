@@ -45,6 +45,15 @@ jobs:
       - name: Run CI checks
         run: pnpm run ci
 
+      - name: Verify dist/action is up to date
+        if: matrix.node-version == 24
+        run: |
+          if [ -n "$(git status --porcelain -- dist/action)" ]; then
+            echo "Error: dist/action is out of date. Run 'pnpm run build' and commit the updated files." >&2
+            git status --short -- dist/action >&2
+            exit 1
+          fi
+
       - name: Verify npm tarball hygiene
         if: matrix.node-version == 24
         run: |

@@ -120,10 +120,17 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
 
   // .clasprc.json の読み込み・エンコード
   // 再JSON化することでフラット化
-  const content = JSON.stringify(
-    JSON.parse(readFileSync(clasprcPath, 'utf8').trim()),
-  );
-  const encoded = Buffer.from(content, 'utf8').toString('base64');
+  let encoded: string;
+  try {
+    const content = JSON.stringify(
+      JSON.parse(readFileSync(clasprcPath, 'utf8').trim()),
+    );
+    encoded = Buffer.from(content, 'utf8').toString('base64');
+  } catch (e) {
+    console.error('❌ Invalid JSON in .clasprc.json. Aborting upload.');
+    if (e instanceof Error) console.error(e.message);
+    process.exit(1);
+  }
 
   // .clasp.json が存在する場合はアップロード前に読み込み・JSON検証を行う
   let claspJsonEncoded: string | undefined;

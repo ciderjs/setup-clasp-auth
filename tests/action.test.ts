@@ -5,6 +5,7 @@ import * as core from '@actions/core';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   cleanupClaspAuth,
+  decodeBase64Json,
   resolveSafeClaspJsonPath,
   restoreClaspAuth,
 } from '../src/action/lib';
@@ -40,6 +41,44 @@ describe('action/lib', () => {
     } else {
       process.env.GITHUB_WORKSPACE = ORIGINAL_WORKSPACE;
     }
+  });
+
+  describe('decodeBase64Json', () => {
+    test('decodes valid Base64-encoded JSON objects (ignoring whitespace)', () => {
+      const json = '{"tokens":{"default":{"client_id":"abc"}}}';
+      const b64 = Buffer.from(json, 'utf8').toString('base64');
+      const withWhitespace = `${b64.slice(0, 8)}\n  ${b64.slice(8)}`;
+      expect(decodeBase64Json(withWhitespace, 'clasprc_json')).toBe(json);
+    });
+
+    test('rejects empty or invalid Base64 without leaking input value', () => {
+      expect(() => decodeBase64Json('', 'clasprc_json')).toThrow(
+        'Invalid Base64 format in "clasprc_json"',
+      );
+      expect(() =>
+        decodeBase64Json('not-valid-base64!!!secret_value', 'clasprc_json'),
+      ).toThrow(/^Invalid Base64 format in "clasprc_json"$/);
+    });
+
+    test('rejects Base64 decoding to invalid JSON or non-object JSON without leaking content', () => {
+      const invalidJsonB64 = Buffer.from(
+        'super-secret-plaintext',
+        'utf8',
+      ).toString('base64');
+      expect(() => decodeBase64Json(invalidJsonB64, 'clasprc_json')).toThrow(
+        /^Decoded "clasprc_json" is not valid JSON$/,
+      );
+
+      const arrayJsonB64 = Buffer.from('["secret"]', 'utf8').toString('base64');
+      expect(() => decodeBase64Json(arrayJsonB64, 'clasp_json')).toThrow(
+        /^Decoded "clasp_json" must be a JSON object$/,
+      );
+
+      const nullJsonB64 = Buffer.from('null', 'utf8').toString('base64');
+      expect(() => decodeBase64Json(nullJsonB64, 'clasp_json')).toThrow(
+        /^Decoded "clasp_json" must be a JSON object$/,
+      );
+    });
   });
 
   describe('resolveSafeClaspJsonPath', () => {
@@ -167,6 +206,37 @@ describe('action/lib', () => {
 
       expect(core.setFailed).toHaveBeenCalledWith(
         expect.stringContaining('inside the workspace'),
+      );
+    });
+
+    test('calls setFailed without writing files when clasprc_json is invalid Base64 or non-JSON', () => {
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        if (name === 'clasprc_json') return '!!!not-base64-secret!!!';
+        return '';
+      });
+
+      restoreClaspAuth();
+
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+      expect(core.setFailed).toHaveBeenCalledWith(
+        'Invalid Base64 format in "clasprc_json"',
+      );
+    });
+
+    test('calls setFailed when clasp_json decodes to invalid JSON', () => {
+      const clasprcB64 = Buffer.from('{}', 'utf8').toString('base64');
+      const brokenClaspB64 = Buffer.from('{broken', 'utf8').toString('base64');
+
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        if (name === 'clasprc_json') return clasprcB64;
+        if (name === 'clasp_json') return brokenClaspB64;
+        return '';
+      });
+
+      restoreClaspAuth();
+
+      expect(core.setFailed).toHaveBeenCalledWith(
+        'Decoded "clasp_json" is not valid JSON',
       );
     });
   });

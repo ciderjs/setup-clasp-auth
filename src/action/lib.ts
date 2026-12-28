@@ -36,12 +36,36 @@ export function resolveSafeClaspJsonPath(
   return resolvedTarget;
 }
 
+const BASE64_PATTERN =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+export function decodeBase64Json(input: string, inputName: string): string {
+  const normalized = input.replace(/\s+/g, '');
+  if (!normalized || !BASE64_PATTERN.test(normalized)) {
+    throw new Error(`Invalid Base64 format in "${inputName}"`);
+  }
+
+  const decoded = Buffer.from(normalized, 'base64').toString('utf8');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decoded);
+  } catch {
+    throw new Error(`Decoded "${inputName}" is not valid JSON`);
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Decoded "${inputName}" must be a JSON object`);
+  }
+
+  return decoded;
+}
+
 export function restoreClaspAuth(): void {
   try {
     // .clasprc.json の復元
     const clasprcJson = core.getInput('clasprc_json', { required: true });
     const clasprcPath = join(homedir(), '.clasprc.json');
-    const clasprcDecoded = Buffer.from(clasprcJson, 'base64').toString('utf8');
+    const clasprcDecoded = decodeBase64Json(clasprcJson, 'clasprc_json');
     writeFileSync(clasprcPath, clasprcDecoded, 'utf8');
     chmodSync(clasprcPath, 0o600);
     core.info(`✅ Restored .clasprc.json to ${clasprcPath}`);
@@ -59,9 +83,7 @@ export function restoreClaspAuth(): void {
         workspace,
         claspJsonRelPath,
       );
-      const claspJsonDecoded = Buffer.from(claspJson, 'base64').toString(
-        'utf8',
-      );
+      const claspJsonDecoded = decodeBase64Json(claspJson, 'clasp_json');
       mkdirSync(dirname(claspJsonPath), { recursive: true });
       writeFileSync(claspJsonPath, claspJsonDecoded, 'utf8');
       chmodSync(claspJsonPath, 0o600);
@@ -72,6 +94,8 @@ export function restoreClaspAuth(): void {
   } catch (error) {
     if (error instanceof Error) {
       core.setFailed(error.message);
+    } else {
+      core.setFailed(String(error));
     }
   }
 }

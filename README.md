@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![npm version](https://img.shields.io/npm/v/@ciderjs/clasp-auth.svg)](https://www.npmjs.com/package/@ciderjs/clasp-auth)
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-@ciderjs/clasp--auth-blue?logo=github)](https://github.com/marketplace/actions/setup-clasp-auth)
-[![GitHub issues](https://img.shields.io/github/issues/luthpg/clasp-auth.svg)](https://github.com/luthpg/clasp-auth/issues)
+[![GitHub issues](https://img.shields.io/github/issues/ciderjs/setup-clasp-auth.svg)](https://github.com/ciderjs/setup-clasp-auth/issues)
 
 Google Apps Script (GAS) を GitHub Actions で CI/CD するための **clasp 認証補助ツール**。  
 ローカルで `clasp login` した認証情報（`~/.clasprc.json`）とプロジェクト設定（`.clasp.json`）を GitHub Secrets にアップロード／削除し、CI/CD 環境でファイルを自動生成します。
@@ -77,13 +77,13 @@ npx @ciderjs/clasp-auth upload <owner/repo>
 例（カレントディレクトリに `.clasp.json` がある場合、自動的に両方アップロードされます）:
 
 ```bash
-npx @ciderjs/clasp-auth upload ciderjs/city-gas
+npx @ciderjs/clasp-auth upload myorg/my-gas-app
 ```
 
 `.clasp.json` が別ディレクトリにある場合:
 
 ```bash
-npx @ciderjs/clasp-auth upload ciderjs/city-gas --project-dir ./my-project
+npx @ciderjs/clasp-auth upload myorg/my-gas-app --project-dir ./my-project
 ```
 
 登録される Secret:
@@ -124,13 +124,13 @@ Workflow 内で Secret をファイルに復元し、`clasp` が利用できる�
    deploy:
      runs-on: ubuntu-latest
      steps:
-       - uses: actions/checkout@v4
-       - uses: actions/setup-node@v4
+       - uses: actions/checkout@v7
+       - uses: actions/setup-node@v7
          with:
-           node-version: 20
+           node-version: 24
 
 +      - name: Setup clasp auth
-+        uses: ciderjs/setup-clasp-auth@v0.5.0
++        uses: ciderjs/setup-clasp-auth@v0.6.0
 +        with:
 +          clasprc_json: ${{ secrets.CLASPRC_JSON }}
 +          clasp_json: ${{ secrets.CLASP_JSON }}
@@ -173,7 +173,7 @@ npx @ciderjs/clasp-auth upload myorg/my-gas-app -f .clasp-prod.json -s CLASP_JSO
 
 ```yaml
 - name: Setup clasp auth (prod)
-  uses: ciderjs/setup-clasp-auth@v0.5.0
+  uses: ciderjs/setup-clasp-auth@v0.6.0
   with:
     clasprc_json: ${{ secrets.CLASPRC_JSON }}
     clasp_json: ${{ secrets.CLASP_JSON_PROD }}
@@ -250,9 +250,9 @@ GitHub CLI がインストールされていません。[こちら](https://cli.
 
 ## 🔄 Release
 
-- タグを手動で付与してリリースをトリガーします（例: `v0.1.0`）
+- タグ（例: `v0.6.0`）または GitHub Release を作成してリリースをトリガーします
 - リリースノートは **GitHub の自動生成ノート** を利用
-- npm publish は CI により実行されます（`NPM_TOKEN` が必要）
+- npm publish は GitHub Actions の **OIDC Trusted Publishing（Provenance 付き）** により自動実行されます（`NPM_TOKEN` 不要）
 
 ---
 
