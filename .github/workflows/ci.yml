@@ -148,7 +148,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
-          clasprc_json: "!!!not-valid-base64!!!"
+          clasprc_json: "eyJz!Y3JpcHRJZCI6IngifQ=="
 
       - name: Run action with path traversal (expected failure)
         id: traversal
