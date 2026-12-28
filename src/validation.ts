@@ -54,6 +54,13 @@ function isValidV3TokenEntry(entry: unknown): boolean {
   if (!isRecord(entry)) {
     return false;
   }
+  if (entry.type === 'authorized_user') {
+    return (
+      isNonEmptyString(entry.client_id) &&
+      isNonEmptyString(entry.client_secret) &&
+      isNonEmptyString(entry.refresh_token)
+    );
+  }
   const hasClientId = isNonEmptyString(entry.client_id);
   const hasToken =
     isNonEmptyString(entry.refresh_token) ||

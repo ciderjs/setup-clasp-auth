@@ -42,7 +42,9 @@ describe('validateClaspConfig', () => {
       tokens: {
         work: {
           client_id: '1072944905499-xxx.apps.googleusercontent.com',
+          client_secret: 'GOCSPX-secret',
           type: 'authorized_user',
+          refresh_token: '1//refresh-token',
           access_token: 'ya29.access-token',
         },
       },
@@ -91,7 +93,39 @@ describe('validateClaspConfig', () => {
         JSON.stringify({
           tokens: {
             default: {
+              client_secret: 'GOCSPX-secret',
               refresh_token: '1//refresh',
+              type: 'authorized_user',
+            },
+          },
+        }),
+      ),
+    ).toBe(false);
+
+    // v3 authorized_user missing client_secret
+    expect(
+      validateClaspConfig(
+        JSON.stringify({
+          tokens: {
+            default: {
+              client_id: 'id',
+              refresh_token: '1//refresh',
+              type: 'authorized_user',
+            },
+          },
+        }),
+      ),
+    ).toBe(false);
+
+    // v3 authorized_user with only access_token (missing refresh_token)
+    expect(
+      validateClaspConfig(
+        JSON.stringify({
+          tokens: {
+            default: {
+              client_id: 'id',
+              client_secret: 'GOCSPX-secret',
+              access_token: 'ya29.access',
               type: 'authorized_user',
             },
           },
