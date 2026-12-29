@@ -130,7 +130,7 @@ Workflow 内で Secret をファイルに復元し、`clasp` が利用できる�
            node-version: 24
 
 +      - name: Setup clasp auth
-+        uses: ciderjs/setup-clasp-auth@v0.6.0
++        uses: ciderjs/setup-clasp-auth@v1
 +        with:
 +          clasprc_json: ${{ secrets.CLASPRC_JSON }}
 +          clasp_json: ${{ secrets.CLASP_JSON }}
@@ -146,6 +146,9 @@ Workflow 内で Secret をファイルに復元し、`clasp` が利用できる�
 
 > [!NOTE]
 > 入力名が `json` から `clasprc_json` に変更されました（v0.3.0 以降）。
+
+> [!TIP]
+> 通常はマイナー・パッチ更新を自動追従できる `ciderjs/setup-clasp-auth@v1` の利用を推奨します。サプライチェーンセキュリティを重視する環境では、特定のコミット SHA でのピン留め（例: `uses: ciderjs/setup-clasp-auth@<commit-sha> # v1.0.0`）を推奨します。
 
 ---
 
@@ -173,7 +176,7 @@ npx @ciderjs/clasp-auth upload myorg/my-gas-app -f .clasp-prod.json -s CLASP_JSO
 
 ```yaml
 - name: Setup clasp auth (prod)
-  uses: ciderjs/setup-clasp-auth@v0.6.0
+  uses: ciderjs/setup-clasp-auth@v1
   with:
     clasprc_json: ${{ secrets.CLASPRC_JSON }}
     clasp_json: ${{ secrets.CLASP_JSON_PROD }}
@@ -250,9 +253,10 @@ GitHub CLI がインストールされていません。[こちら](https://cli.
 
 ## 🔄 Release
 
-- タグ（例: `v0.6.0`）または GitHub Release を作成してリリースをトリガーします
+- タグ（例: `v1.0.0`）または GitHub Release を作成してリリースをトリガーします
 - リリースノートは **GitHub の自動生成ノート** を利用
 - npm publish は GitHub Actions の **OIDC Trusted Publishing（Provenance 付き）** により自動実行されます（`NPM_TOKEN` 不要）
+- 安定版タグ（`v1.x.y` 等）の公開後、可動メジャータグ（`v1`）が最新リリースへ自動更新されます
 
 ---
 

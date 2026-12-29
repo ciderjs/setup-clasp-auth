@@ -87,3 +87,31 @@ jobs:
             PUBLISH_ARGS+=(--dry-run)
           fi
           npm publish "${PUBLISH_ARGS[@]}"
+
+  update-major-tag:
+    name: Update major version tag
+    needs: publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Update floating major tag
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG_NAME" =~ ^v([1-9][0-9]*)\.[0-9]+\.[0-9]+$ ]]; then
+            MAJOR_TAG="v${BASH_REMATCH[1]}"
+            echo "Updating floating tag ${MAJOR_TAG} -> ${TAG_NAME} (${GITHUB_SHA})"
+            git tag -f "$MAJOR_TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/${MAJOR_TAG}" --force
+          else
+            echo "Skipping floating major tag update for ${TAG_NAME}"
+          fi
