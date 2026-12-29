@@ -78,3 +78,93 @@ jobs:
             }
             console.log("Tarball clean (" + files.length + " files).");
           ' "$PACK_JSON"
+
+  action-smoke-test:
+    name: Action Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare dummy Base64 fixtures
+        id: fixtures
+        run: |
+          CLASPRC_B64="$(printf '%s' '{"tokens":{"default":{"type":"authorized_user","client_id":"dummy-client","client_secret":"dummy-secret","refresh_token":"dummy-refresh"}}}' | base64 -w 0)"
+          CLASP_DEV_B64="$(printf '%s' '{"scriptId":"dummy-dev-script-id"}' | base64 -w 0)"
+          CLASP_PROD_B64="$(printf '%s' '{"scriptId":"dummy-prod-script-id"}' | base64 -w 0)"
+          {
+            echo "clasprc_b64=${CLASPRC_B64}"
+            echo "clasp_dev_b64=${CLASP_DEV_B64}"
+            echo "clasp_prod_b64=${CLASP_PROD_B64}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run action (dev env)
+        uses: ./
+        with:
+          clasprc_json: ${{ steps.fixtures.outputs.clasprc_b64 }}
+          clasp_json: ${{ steps.fixtures.outputs.clasp_dev_b64 }}
+          clasp_json_path: .clasp-dev.json
+
+      - name: Verify dev restore and 0600 permissions
+        run: |
+          test -f "$HOME/.clasprc.json"
+          test -f ".clasp-dev.json"
+          test "$(stat -c '%a' "$HOME/.clasprc.json")" = "600"
+          test "$(stat -c '%a' ".clasp-dev.json")" = "600"
+          node -e '
+            const fs = require("node:fs");
+            const os = require("node:os");
+            const path = require("node:path");
+            const clasprc = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".clasprc.json"), "utf8"));
+            const claspDev = JSON.parse(fs.readFileSync(".clasp-dev.json", "utf8"));
+            if (clasprc.tokens.default.client_id !== "dummy-client") process.exit(1);
+            if (claspDev.scriptId !== "dummy-dev-script-id") process.exit(1);
+            console.log("Verified .clasprc.json and .clasp-dev.json");
+          '
+
+      - name: Run action (nested prod path)
+        uses: ./
+        with:
+          clasprc_json: ${{ steps.fixtures.outputs.clasprc_b64 }}
+          clasp_json: ${{ steps.fixtures.outputs.clasp_prod_b64 }}
+          clasp_json_path: apps/gas/.clasp-prod.json
+
+      - name: Verify nested prod restore and 0600 permissions
+        run: |
+          test -f "apps/gas/.clasp-prod.json"
+          test "$(stat -c '%a' "apps/gas/.clasp-prod.json")" = "600"
+          node -e '
+            const fs = require("node:fs");
+            const claspProd = JSON.parse(fs.readFileSync("apps/gas/.clasp-prod.json", "utf8"));
+            if (claspProd.scriptId !== "dummy-prod-script-id") process.exit(1);
+            console.log("Verified apps/gas/.clasp-prod.json");
+          '
+
+      - name: Run action with invalid Base64 (expected failure)
+        id: invalid-b64
+        continue-on-error: true
+        uses: ./
+        with:
+          clasprc_json: "eyJz!Y3JpcHRJZCI6IngifQ=="
+
+      - name: Run action with path traversal (expected failure)
+        id: traversal
+        continue-on-error: true
+        uses: ./
+        with:
+          clasprc_json: ${{ steps.fixtures.outputs.clasprc_b64 }}
+          clasp_json: ${{ steps.fixtures.outputs.clasp_dev_b64 }}
+          clasp_json_path: ../escape.json
+
+      - name: Verify error cases failed safely
+        env:
+          INVALID_B64_OUTCOME: ${{ steps.invalid-b64.outcome }}
+          TRAVERSAL_OUTCOME: ${{ steps.traversal.outcome }}
+        run: |
+          test "$INVALID_B64_OUTCOME" = "failure"
+          test "$TRAVERSAL_OUTCOME" = "failure"
+          test ! -e "../escape.json"
+          echo "Verified invalid Base64 and path traversal failures"
