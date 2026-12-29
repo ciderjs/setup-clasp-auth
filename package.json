@@ -1,7 +1,11 @@
 {
   "name": "@ciderjs/clasp-auth",
-  "version": "0.6.0",
+  "version": "1.0.0",
   "description": "Manage clasp credential data to use GitHub Actions secrets",
+  "homepage": "https://ciderlabs.link/docs/clasp-auth/",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "main": "dist/cli.cjs",
   "exports": {
     ".": {
@@ -36,7 +40,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ciderjs/setup-clasp-auth"
+    "url": "git+https://github.com/ciderjs/setup-clasp-auth.git"
   },
   "bugs": {
     "url": "https://github.com/ciderjs/setup-clasp-auth/issues"
