@@ -94,6 +94,9 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:
+      group: update-major-tag
+      cancel-in-progress: false
     permissions:
       contents: write
 
@@ -108,7 +111,14 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           if [[ "$TAG_NAME" =~ ^v([1-9][0-9]*)\.[0-9]+\.[0-9]+$ ]]; then
-            MAJOR_TAG="v${BASH_REMATCH[1]}"
+            MAJOR="${BASH_REMATCH[1]}"
+            MAJOR_TAG="v${MAJOR}"
+            git fetch --tags --force
+            LATEST_TAG="$(git tag -l "v${MAJOR}.*" | grep -E "^v${MAJOR}\.[0-9]+\.[0-9]+$" | sort -V | tail -n 1)"
+            if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "$TAG_NAME" ]; then
+              echo "Skipping ${MAJOR_TAG} update: ${TAG_NAME} is older than latest ${LATEST_TAG}"
+              exit 0
+            fi
             echo "Updating floating tag ${MAJOR_TAG} -> ${TAG_NAME} (${GITHUB_SHA})"
             git tag -f "$MAJOR_TAG" "$GITHUB_SHA"
             git push origin "refs/tags/${MAJOR_TAG}" --force
