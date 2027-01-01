@@ -36,14 +36,7 @@ export function validateRepoFormat(repo: string): boolean {
   if (!owner || !name) {
     return false;
   }
-  if (
-    owner === '.' ||
-    owner === '..' ||
-    name === '.' ||
-    name === '..' ||
-    owner.includes('..') ||
-    name.includes('..')
-  ) {
+  if (owner === '.' || owner === '..' || name === '.' || name === '..') {
     return false;
   }
   return true;

@@ -76,6 +76,7 @@ describe('uploadSecrets', () => {
       expect(validateRepoFormat('owner/repo')).toBe(true);
       expect(validateRepoFormat('ciderjs/setup-clasp-auth')).toBe(true);
       expect(validateRepoFormat('my_org.1/my-repo_2.0')).toBe(true);
+      expect(validateRepoFormat('owner/my..repo')).toBe(true);
     });
 
     test('rejects invalid repository formats', () => {
@@ -507,6 +508,120 @@ describe('uploadSecrets', () => {
         deleteSecrets('owner/repo', { secretName: 'CLASP_JSON_PROD' }),
       ).toThrow('process.exit called');
       expect(mockExit).toHaveBeenCalledWith(1);
+    });
+
+    test('should warn and succeed for missing secrets whose names contain auth keywords', () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      for (const secretName of [
+        'CLASP_JSON_AUTHENTICATION',
+        'CLASP_JSON_FORBIDDEN',
+        'CLASP_JSON_UNAUTHORIZED',
+      ]) {
+        mockSpawn({
+          status: 1,
+          stderr: `failed to delete secret ${secretName}: HTTP 404: Not Found`,
+        });
+        deleteSecrets('owner/repo', { secretName });
+      }
+
+      expect(consoleWarnSpy).toHaveBeenCalledTimes(3);
+      expect(mockExit).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 when --env does not exist on 404 response', () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      vi.mocked(spawnSync)
+        .mockReturnValueOnce({
+          stdout: '',
+          stderr: 'HTTP 404: Not Found',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', 'HTTP 404: Not Found', null],
+        } as any)
+        .mockReturnValueOnce({
+          stdout: '',
+          stderr: 'HTTP 404: Not Found',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', 'HTTP 404: Not Found', null],
+        } as any);
+
+      expect(() =>
+        deleteSecrets('owner/repo', {
+          secretName: 'CLASP_JSON_PROD',
+          env: 'typo-env',
+        }),
+      ).toThrow('process.exit called');
+
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['api', 'repos/owner/repo/environments/typo-env'],
+        expect.anything(),
+      );
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Environment "typo-env" was not found'),
+      );
+      expect(mockExit).toHaveBeenCalledWith(1);
+    });
+
+    test('should warn and succeed when --env exists but secret is missing (404)', () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      vi.mocked(spawnSync)
+        .mockReturnValueOnce({
+          stdout: '',
+          stderr: 'HTTP 404: Not Found',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', 'HTTP 404: Not Found', null],
+        } as any)
+        .mockReturnValueOnce({
+          stdout: JSON.stringify({ name: 'prod' }),
+          stderr: '',
+          status: 0,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['{"name":"prod"}', '', null],
+        } as any);
+
+      deleteSecrets('owner/repo', {
+        secretName: 'CLASP_JSON_PROD',
+        env: 'prod',
+      });
+
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['api', 'repos/owner/repo/environments/prod'],
+        expect.anything(),
+      );
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('CLASP_JSON_PROD'),
+      );
+      expect(mockExit).not.toHaveBeenCalled();
     });
 
     test('should delete only custom secretName when specified (keeping CLASPRC_JSON)', () => {

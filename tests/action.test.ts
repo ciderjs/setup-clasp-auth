@@ -22,12 +22,16 @@ vi.mock('@actions/core', () => ({
 
 vi.mock('node:fs', () => ({
   chmodSync: vi.fn(),
+  closeSync: vi.fn(),
   existsSync: vi.fn(),
+  ftruncateSync: vi.fn(),
   lstatSync: vi.fn(),
   mkdirSync: vi.fn(),
+  openSync: vi.fn(),
   realpathSync: vi.fn(),
   unlinkSync: vi.fn(),
   writeFileSync: vi.fn(),
+  writeSync: vi.fn(),
 }));
 
 function makeEnoentError(): NodeJS.ErrnoException {
@@ -83,6 +87,25 @@ describe('action/lib', () => {
       expect(core.setSecret).toHaveBeenCalledWith('acc-v3');
       expect(core.setSecret).toHaveBeenCalledWith('id-v3');
       expect(core.setSecret).toHaveBeenCalledWith('sec-v2');
+    });
+
+    test('registers single-line normalized JSON for multi-line pretty-printed input', () => {
+      const prettyObj = {
+        tokens: {
+          default: {
+            client_id: 'abc',
+            refresh_token: 'ref-pretty',
+          },
+        },
+      };
+      const prettyJson = JSON.stringify(prettyObj, null, 2);
+      const compactJson = JSON.stringify(prettyObj);
+      const b64 = Buffer.from(prettyJson, 'utf8').toString('base64');
+
+      expect(decodeBase64Json(b64, 'clasprc_json')).toBe(prettyJson);
+      expect(core.setSecret).toHaveBeenCalledWith(compactJson);
+      expect(core.setSecret).toHaveBeenCalledWith('ref-pretty');
+      expect(core.setSecret).not.toHaveBeenCalledWith(prettyJson);
     });
 
     test('rejects empty or invalid Base64 without leaking input value', () => {
@@ -207,7 +230,7 @@ describe('action/lib', () => {
       expect(core.setFailed).not.toHaveBeenCalled();
     });
 
-    test('warns when overwriting an existing regular file', () => {
+    test('warns when overwriting an existing writable regular file', () => {
       const clasprcB64 = Buffer.from('{}', 'utf8').toString('base64');
       vi.mocked(core.getInput).mockImplementation((name: string) => {
         if (name === 'clasprc_json') return clasprcB64;
@@ -217,14 +240,53 @@ describe('action/lib', () => {
         isSymbolicLink: () => false,
         isDirectory: () => false,
       } as fs.Stats);
+      vi.mocked(fs.openSync).mockReturnValue(42);
 
       restoreClaspAuth();
 
       expect(core.warning).toHaveBeenCalledWith(
         expect.stringContaining('Existing file found at'),
       );
-      expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
+      expect(fs.openSync).toHaveBeenCalledWith(
+        path.join(os.homedir(), '.clasprc.json'),
+        'r+',
+      );
+      expect(fs.ftruncateSync).toHaveBeenCalledWith(42, 0);
+      expect(fs.writeSync).toHaveBeenCalledWith(42, '{}', 0, 'utf8');
+      expect(fs.closeSync).toHaveBeenCalledWith(42);
+      expect(core.saveState).toHaveBeenCalledWith(
+        'clasprc_path',
+        path.join(os.homedir(), '.clasprc.json'),
+      );
       expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('does not register saveState when existing read-only file cannot be opened for writing', () => {
+      const clasprcB64 = Buffer.from('{}', 'utf8').toString('base64');
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        if (name === 'clasprc_json') return clasprcB64;
+        return '';
+      });
+      vi.mocked(fs.lstatSync).mockReturnValue({
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+      } as fs.Stats);
+      vi.mocked(fs.openSync).mockImplementation(() => {
+        const err = new Error(
+          'EACCES: permission denied',
+        ) as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      });
+
+      restoreClaspAuth();
+
+      expect(core.saveState).not.toHaveBeenCalled();
+      expect(fs.ftruncateSync).not.toHaveBeenCalled();
+      expect(fs.writeSync).not.toHaveBeenCalled();
+      expect(core.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining('EACCES'),
+      );
     });
 
     test('refuses to overwrite a symbolic link target', () => {

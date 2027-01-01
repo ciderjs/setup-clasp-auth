@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import * as os from "os";
@@ -16589,9 +16589,10 @@ function collectSensitiveValues(value, secrets) {
 	for (const [key, entryValue] of Object.entries(value)) if (SENSITIVE_FIELD_NAMES.has(key) && typeof entryValue === "string" && entryValue.length > 0) secrets.add(entryValue);
 	else if (typeof entryValue === "object" && entryValue !== null) collectSensitiveValues(entryValue, secrets);
 }
-function maskDecodedJsonSecrets(decoded, parsed) {
+function maskDecodedJsonSecrets(parsed) {
 	const secrets = /* @__PURE__ */ new Set();
-	if (decoded.length > 0) secrets.add(decoded);
+	const normalizedJson = JSON.stringify(parsed);
+	if (normalizedJson.length > 0) secrets.add(normalizedJson);
 	collectSensitiveValues(parsed, secrets);
 	for (const secret of secrets) setSecret(secret);
 }
@@ -16629,7 +16630,19 @@ function assertSafeTargetFile(filePath) {
 }
 function writeSecretFile(filePath, stateKey, content) {
 	const { existed } = assertSafeTargetFile(filePath);
-	if (existed) warning(`Existing file found at ${filePath}. It will be overwritten and removed during post cleanup.`);
+	if (existed) {
+		const fd = openSync(filePath, "r+");
+		try {
+			warning(`Existing file found at ${filePath}. It will be overwritten and removed during post cleanup.`);
+			saveState(stateKey, filePath);
+			ftruncateSync(fd, 0);
+			writeSync(fd, content, 0, "utf8");
+		} finally {
+			closeSync(fd);
+		}
+		chmodSync(filePath, 384);
+		return;
+	}
 	saveState(stateKey, filePath);
 	writeFileSync(filePath, content, {
 		encoding: "utf8",
@@ -16659,7 +16672,7 @@ function decodeBase64Json(input, inputName) {
 		throw new Error(`Decoded "${inputName}" is not valid JSON`);
 	}
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`Decoded "${inputName}" must be a JSON object`);
-	maskDecodedJsonSecrets(decoded, parsed);
+	maskDecodedJsonSecrets(parsed);
 	return decoded;
 }
 function restoreClaspAuth() {

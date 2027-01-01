@@ -237,16 +237,43 @@ export function uploadSecrets(repo: string, options?: UploadOptions): void {
   }
 }
 
-function isSecretNotFoundError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
+function isSecretNotFoundError(error: unknown, secretName: string): boolean {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  if (rawMessage.includes('GitHub CLI (gh) not found')) {
+    return false;
+  }
+
+  // Secret 名自体に含まれる単語（例: AUTHENTICATION, FORBIDDEN）による誤判定を防ぐ
+  const sanitized = secretName
+    ? rawMessage.split(secretName).join('')
+    : rawMessage;
+
+  if (/\bHTTP\s+(401|403)\b/i.test(sanitized)) {
+    return false;
+  }
+  if (/\bHTTP\s+404\b/i.test(sanitized)) {
+    return true;
+  }
+
   if (
-    message.includes('GitHub CLI (gh) not found') ||
-    /\b(401|403)\b/.test(message) ||
-    /permission denied|forbidden|unauthorized|authentication/i.test(message)
+    /\b(401|403)\b/.test(sanitized) ||
+    /permission denied|forbidden|unauthorized|authentication/i.test(sanitized)
   ) {
     return false;
   }
-  return /\b404\b/.test(message) || /\bnot found\b/i.test(message);
+  return /\b404\b/.test(sanitized) || /\bnot found\b/i.test(sanitized);
+}
+
+function checkEnvironmentExists(repo: string, envName: string): boolean {
+  try {
+    runGhCommand([
+      'api',
+      `repos/${repo}/environments/${encodeURIComponent(envName)}`,
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function deleteSingleSecret(
@@ -254,6 +281,8 @@ function deleteSingleSecret(
   repo: string,
   envArgs: string[],
   envSuffix: string,
+  envName: string | undefined,
+  verifyEnvExists: () => boolean,
 ): boolean {
   try {
     runGhCommand(['secret', 'delete', secretName, '-R', repo, ...envArgs]);
@@ -261,7 +290,13 @@ function deleteSingleSecret(
     console.log(`🗑️ Deleted ${secretName} from GitHub Secrets${envSuffix}`);
     return true;
   } catch (error) {
-    if (isSecretNotFoundError(error)) {
+    if (isSecretNotFoundError(error, secretName)) {
+      if (envName && !verifyEnvExists()) {
+        console.error(
+          `❌ Environment "${envName}" was not found in repository "${repo}" (or is inaccessible).`,
+        );
+        return false;
+      }
       console.warn(
         `⚠️ Secret ${secretName} not found in GitHub Secrets${envSuffix} (skipped)`,
       );
@@ -290,8 +325,16 @@ export function deleteSecrets(repo: string, options?: DeleteOptions): void {
     process.exit(1);
   }
 
-  const envArgs = options?.env ? ['--env', options.env] : [];
-  const envSuffix = options?.env ? ` [env: ${options.env}]` : '';
+  const envName = options?.env;
+  const envArgs = envName ? ['--env', envName] : [];
+  const envSuffix = envName ? ` [env: ${envName}]` : '';
+  let envExistsCache: boolean | undefined;
+  const verifyEnvExists = (): boolean => {
+    if (envExistsCache === undefined) {
+      envExistsCache = envName ? checkEnvironmentExists(repo, envName) : true;
+    }
+    return envExistsCache;
+  };
 
   if (options?.secretName) {
     if (!validateSecretName(options.secretName)) {
@@ -307,19 +350,35 @@ export function deleteSecrets(repo: string, options?: DeleteOptions): void {
       process.exit(1);
     }
 
-    const ok = deleteSingleSecret(options.secretName, repo, envArgs, envSuffix);
+    const ok = deleteSingleSecret(
+      options.secretName,
+      repo,
+      envArgs,
+      envSuffix,
+      envName,
+      verifyEnvExists,
+    );
     if (!ok) {
       process.exit(1);
     }
     return;
   }
 
-  const clasprcOk = deleteSingleSecret(SECRET_KEY, repo, envArgs, envSuffix);
+  const clasprcOk = deleteSingleSecret(
+    SECRET_KEY,
+    repo,
+    envArgs,
+    envSuffix,
+    envName,
+    verifyEnvExists,
+  );
   const claspJsonOk = deleteSingleSecret(
     CLASP_JSON_SECRET_KEY,
     repo,
     envArgs,
     envSuffix,
+    envName,
+    verifyEnvExists,
   );
 
   if (!clasprcOk || !claspJsonOk) {

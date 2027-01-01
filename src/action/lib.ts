@@ -1,11 +1,15 @@
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  ftruncateSync,
   lstatSync,
   mkdirSync,
+  openSync,
   realpathSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -44,13 +48,12 @@ function collectSensitiveValues(value: unknown, secrets: Set<string>): void {
   }
 }
 
-function maskDecodedJsonSecrets(
-  decoded: string,
-  parsed: Record<string, unknown>,
-): void {
+function maskDecodedJsonSecrets(parsed: Record<string, unknown>): void {
   const secrets = new Set<string>();
-  if (decoded.length > 0) {
-    secrets.add(decoded);
+  // Actions runner は複数行の add-mask を行単位でも登録するため、1行正規化 JSON のみを登録する
+  const normalizedJson = JSON.stringify(parsed);
+  if (normalizedJson.length > 0) {
+    secrets.add(normalizedJson);
   }
   collectSensitiveValues(parsed, secrets);
   for (const secret of secrets) {
@@ -136,12 +139,23 @@ function writeSecretFile(
 ): void {
   const { existed } = assertSafeTargetFile(filePath);
   if (existed) {
-    core.warning(
-      `Existing file found at ${filePath}. It will be overwritten and removed during post cleanup.`,
-    );
+    // 既存ファイルを切り詰めずに書き込み用に開き、書き込み権限を確認できてから state 登録・更新する
+    const fd = openSync(filePath, 'r+');
+    try {
+      core.warning(
+        `Existing file found at ${filePath}. It will be overwritten and removed during post cleanup.`,
+      );
+      core.saveState(stateKey, filePath);
+      ftruncateSync(fd, 0);
+      writeSync(fd, content, 0, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+    chmodSync(filePath, 0o600);
+    return;
   }
 
-  // 書き込み・権限設定の途中失敗時にも post クリーンアップが動作するよう先行登録する
+  // 新規作成の途中失敗時にも post クリーンアップが動作するよう先行登録する
   core.saveState(stateKey, filePath);
   writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
   chmodSync(filePath, 0o600);
@@ -195,7 +209,7 @@ export function decodeBase64Json(input: string, inputName: string): string {
     throw new Error(`Decoded "${inputName}" must be a JSON object`);
   }
 
-  maskDecodedJsonSecrets(decoded, parsed as Record<string, unknown>);
+  maskDecodedJsonSecrets(parsed as Record<string, unknown>);
 
   return decoded;
 }
