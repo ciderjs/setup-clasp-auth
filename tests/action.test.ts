@@ -23,6 +23,7 @@ vi.mock('@actions/core', () => ({
 vi.mock('node:fs', () => ({
   chmodSync: vi.fn(),
   closeSync: vi.fn(),
+  constants: { O_WRONLY: 1 },
   existsSync: vi.fn(),
   ftruncateSync: vi.fn(),
   lstatSync: vi.fn(),
@@ -31,7 +32,6 @@ vi.mock('node:fs', () => ({
   realpathSync: vi.fn(),
   unlinkSync: vi.fn(),
   writeFileSync: vi.fn(),
-  writeSync: vi.fn(),
 }));
 
 function makeEnoentError(): NodeJS.ErrnoException {
@@ -249,10 +249,10 @@ describe('action/lib', () => {
       );
       expect(fs.openSync).toHaveBeenCalledWith(
         path.join(os.homedir(), '.clasprc.json'),
-        'r+',
+        fs.constants.O_WRONLY,
       );
       expect(fs.ftruncateSync).toHaveBeenCalledWith(42, 0);
-      expect(fs.writeSync).toHaveBeenCalledWith(42, '{}', 0, 'utf8');
+      expect(fs.writeFileSync).toHaveBeenCalledWith(42, '{}', 'utf8');
       expect(fs.closeSync).toHaveBeenCalledWith(42);
       expect(core.saveState).toHaveBeenCalledWith(
         'clasprc_path',
@@ -283,7 +283,7 @@ describe('action/lib', () => {
 
       expect(core.saveState).not.toHaveBeenCalled();
       expect(fs.ftruncateSync).not.toHaveBeenCalled();
-      expect(fs.writeSync).not.toHaveBeenCalled();
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
       expect(core.setFailed).toHaveBeenCalledWith(
         expect.stringContaining('EACCES'),
       );

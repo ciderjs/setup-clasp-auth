@@ -1,6 +1,7 @@
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   ftruncateSync,
   lstatSync,
@@ -9,7 +10,6 @@ import {
   realpathSync,
   unlinkSync,
   writeFileSync,
-  writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -139,15 +139,15 @@ function writeSecretFile(
 ): void {
   const { existed } = assertSafeTargetFile(filePath);
   if (existed) {
-    // 既存ファイルを切り詰めずに書き込み用に開き、書き込み権限を確認できてから state 登録・更新する
-    const fd = openSync(filePath, 'r+');
+    // 既存ファイルを切り詰めずに書き込み専用で開き、書き込み権限を確認できてから state 登録・全量更新する
+    const fd = openSync(filePath, constants.O_WRONLY);
     try {
       core.warning(
         `Existing file found at ${filePath}. It will be overwritten and removed during post cleanup.`,
       );
       core.saveState(stateKey, filePath);
       ftruncateSync(fd, 0);
-      writeSync(fd, content, 0, 'utf8');
+      writeFileSync(fd, content, 'utf8');
     } finally {
       closeSync(fd);
     }

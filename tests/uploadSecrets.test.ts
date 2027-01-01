@@ -458,9 +458,28 @@ describe('uploadSecrets', () => {
         throw new Error('process.exit called');
       });
 
-      mockSpawn({
-        status: 1,
-        stderr: 'HTTP 404: Not Found (secret not found)',
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        return {
+          stdout: '',
+          stderr: 'HTTP 404: Not Found (secret not found)',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', 'HTTP 404: Not Found (secret not found)', null],
+        } as any;
       });
 
       deleteSecrets('owner/repo');
@@ -472,6 +491,34 @@ describe('uploadSecrets', () => {
         expect.stringContaining('CLASP_JSON'),
       );
       expect(mockExit).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 when repository does not exist on 404 response', () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      mockSpawn({
+        status: 1,
+        stderr: 'HTTP 404: Not Found',
+      });
+
+      expect(() =>
+        deleteSecrets('owner/missing-repo', { secretName: 'CLASP_JSON_PROD' }),
+      ).toThrow('process.exit called');
+
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['api', 'repos/owner/missing-repo'],
+        expect.anything(),
+      );
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('存在しません'),
+      );
+      expect(mockExit).toHaveBeenCalledWith(1);
     });
 
     test('should exit with code 1 when deleting fails due to permission or auth error', () => {
@@ -523,9 +570,28 @@ describe('uploadSecrets', () => {
         'CLASP_JSON_FORBIDDEN',
         'CLASP_JSON_UNAUTHORIZED',
       ]) {
-        mockSpawn({
-          status: 1,
-          stderr: `failed to delete secret ${secretName}: HTTP 404: Not Found`,
+        vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+          const argList = (args ?? []) as string[];
+          if (argList[0] === 'api' && argList[1] === 'repos/owner/repo') {
+            return {
+              stdout: JSON.stringify({ permissions: { push: true } }),
+              stderr: '',
+              status: 0,
+              error: null,
+              pid: 123,
+              signal: null,
+              output: ['', '', null],
+            } as any;
+          }
+          return {
+            stdout: '',
+            stderr: `failed to delete secret ${secretName}: HTTP 404: Not Found`,
+            status: 1,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
         });
         deleteSecrets('owner/repo', { secretName });
       }
@@ -542,8 +608,20 @@ describe('uploadSecrets', () => {
         throw new Error('process.exit called');
       });
 
-      vi.mocked(spawnSync)
-        .mockReturnValueOnce({
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        return {
           stdout: '',
           stderr: 'HTTP 404: Not Found',
           status: 1,
@@ -551,16 +629,8 @@ describe('uploadSecrets', () => {
           pid: 123,
           signal: null,
           output: ['', 'HTTP 404: Not Found', null],
-        } as any)
-        .mockReturnValueOnce({
-          stdout: '',
-          stderr: 'HTTP 404: Not Found',
-          status: 1,
-          error: null,
-          pid: 123,
-          signal: null,
-          output: ['', 'HTTP 404: Not Found', null],
-        } as any);
+        } as any;
+      });
 
       expect(() =>
         deleteSecrets('owner/repo', {
@@ -588,8 +658,34 @@ describe('uploadSecrets', () => {
         throw new Error('process.exit called');
       });
 
-      vi.mocked(spawnSync)
-        .mockReturnValueOnce({
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        if (
+          argList[0] === 'api' &&
+          argList[1] === 'repos/owner/repo/environments/prod'
+        ) {
+          return {
+            stdout: JSON.stringify({ name: 'prod' }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['{"name":"prod"}', '', null],
+          } as any;
+        }
+        return {
           stdout: '',
           stderr: 'HTTP 404: Not Found',
           status: 1,
@@ -597,16 +693,8 @@ describe('uploadSecrets', () => {
           pid: 123,
           signal: null,
           output: ['', 'HTTP 404: Not Found', null],
-        } as any)
-        .mockReturnValueOnce({
-          stdout: JSON.stringify({ name: 'prod' }),
-          stderr: '',
-          status: 0,
-          error: null,
-          pid: 123,
-          signal: null,
-          output: ['{"name":"prod"}', '', null],
-        } as any);
+        } as any;
+      });
 
       deleteSecrets('owner/repo', {
         secretName: 'CLASP_JSON_PROD',

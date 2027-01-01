@@ -1,12 +1,12 @@
 import { createRequire } from "node:module";
-import { chmodSync, closeSync, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, ftruncateSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import * as os from "os";
 import os$1, { EOL } from "os";
 import * as crypto from "crypto";
 import * as fs from "fs";
-import { constants, promises } from "fs";
+import { constants as constants$1, promises } from "fs";
 import "path";
 import * as events from "events";
 import "child_process";
@@ -16216,7 +16216,7 @@ var Summary = class {
 			const pathFromEnv = process.env[SUMMARY_ENV_VAR];
 			if (!pathFromEnv) throw new Error(`Unable to find environment variable for $${SUMMARY_ENV_VAR}. Check if your runtime environment supports job summaries.`);
 			try {
-				yield access(pathFromEnv, constants.R_OK | constants.W_OK);
+				yield access(pathFromEnv, constants$1.R_OK | constants$1.W_OK);
 			} catch (_a) {
 				throw new Error(`Unable to access summary file: '${pathFromEnv}'. Check if the file has correct read/write permissions.`);
 			}
@@ -16631,12 +16631,12 @@ function assertSafeTargetFile(filePath) {
 function writeSecretFile(filePath, stateKey, content) {
 	const { existed } = assertSafeTargetFile(filePath);
 	if (existed) {
-		const fd = openSync(filePath, "r+");
+		const fd = openSync(filePath, constants.O_WRONLY);
 		try {
 			warning(`Existing file found at ${filePath}. It will be overwritten and removed during post cleanup.`);
 			saveState(stateKey, filePath);
 			ftruncateSync(fd, 0);
-			writeSync(fd, content, 0, "utf8");
+			writeFileSync(fd, content, "utf8");
 		} finally {
 			closeSync(fd);
 		}

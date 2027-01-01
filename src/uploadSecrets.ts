@@ -282,6 +282,7 @@ function deleteSingleSecret(
   envArgs: string[],
   envSuffix: string,
   envName: string | undefined,
+  verifyRepoAccessible: () => boolean,
   verifyEnvExists: () => boolean,
 ): boolean {
   try {
@@ -291,6 +292,9 @@ function deleteSingleSecret(
     return true;
   } catch (error) {
     if (isSecretNotFoundError(error, secretName)) {
+      if (!verifyRepoAccessible()) {
+        return false;
+      }
       if (envName && !verifyEnvExists()) {
         console.error(
           `❌ Environment "${envName}" was not found in repository "${repo}" (or is inaccessible).`,
@@ -328,6 +332,13 @@ export function deleteSecrets(repo: string, options?: DeleteOptions): void {
   const envName = options?.env;
   const envArgs = envName ? ['--env', envName] : [];
   const envSuffix = envName ? ` [env: ${envName}]` : '';
+  let repoAccessibleCache: boolean | undefined;
+  const verifyRepoAccessible = (): boolean => {
+    if (repoAccessibleCache === undefined) {
+      repoAccessibleCache = validateRepoAccess(repo);
+    }
+    return repoAccessibleCache;
+  };
   let envExistsCache: boolean | undefined;
   const verifyEnvExists = (): boolean => {
     if (envExistsCache === undefined) {
@@ -356,6 +367,7 @@ export function deleteSecrets(repo: string, options?: DeleteOptions): void {
       envArgs,
       envSuffix,
       envName,
+      verifyRepoAccessible,
       verifyEnvExists,
     );
     if (!ok) {
@@ -370,6 +382,7 @@ export function deleteSecrets(repo: string, options?: DeleteOptions): void {
     envArgs,
     envSuffix,
     envName,
+    verifyRepoAccessible,
     verifyEnvExists,
   );
   const claspJsonOk = deleteSingleSecret(
@@ -378,6 +391,7 @@ export function deleteSecrets(repo: string, options?: DeleteOptions): void {
     envArgs,
     envSuffix,
     envName,
+    verifyRepoAccessible,
     verifyEnvExists,
   );
 
