@@ -14,6 +14,7 @@ vi.mock('@actions/core', () => ({
   getInput: vi.fn(),
   getState: vi.fn(),
   saveState: vi.fn(),
+  setSecret: vi.fn(),
   info: vi.fn(),
   warning: vi.fn(),
   setFailed: vi.fn(),
@@ -22,16 +23,29 @@ vi.mock('@actions/core', () => ({
 vi.mock('node:fs', () => ({
   chmodSync: vi.fn(),
   existsSync: vi.fn(),
+  lstatSync: vi.fn(),
   mkdirSync: vi.fn(),
+  realpathSync: vi.fn(),
   unlinkSync: vi.fn(),
   writeFileSync: vi.fn(),
 }));
+
+function makeEnoentError(): NodeJS.ErrnoException {
+  const err = new Error('ENOENT') as NodeJS.ErrnoException;
+  err.code = 'ENOENT';
+  return err;
+}
 
 describe('action/lib', () => {
   const ORIGINAL_WORKSPACE = process.env.GITHUB_WORKSPACE;
 
   beforeEach(() => {
     process.env.GITHUB_WORKSPACE = path.resolve('/mock/workspace');
+    vi.mocked(fs.lstatSync).mockImplementation(() => {
+      throw makeEnoentError();
+    });
+    vi.mocked(fs.realpathSync).mockImplementation((p) => String(p));
+    vi.mocked(fs.existsSync).mockReturnValue(true);
   });
 
   afterEach(() => {
@@ -44,11 +58,31 @@ describe('action/lib', () => {
   });
 
   describe('decodeBase64Json', () => {
-    test('decodes valid Base64-encoded JSON objects (ignoring whitespace)', () => {
-      const json = '{"tokens":{"default":{"client_id":"abc"}}}';
+    test('decodes valid Base64-encoded JSON objects and registers secrets', () => {
+      const json = JSON.stringify({
+        tokens: {
+          default: {
+            client_id: 'abc',
+            client_secret: 'sec-v3',
+            refresh_token: 'ref-v3',
+            access_token: 'acc-v3',
+            id_token: 'id-v3',
+          },
+        },
+        oauth2ClientSettings: {
+          clientSecret: 'sec-v2',
+        },
+      });
       const b64 = Buffer.from(json, 'utf8').toString('base64');
       const withWhitespace = `${b64.slice(0, 8)}\n  ${b64.slice(8)}`;
+
       expect(decodeBase64Json(withWhitespace, 'clasprc_json')).toBe(json);
+      expect(core.setSecret).toHaveBeenCalledWith(json);
+      expect(core.setSecret).toHaveBeenCalledWith('sec-v3');
+      expect(core.setSecret).toHaveBeenCalledWith('ref-v3');
+      expect(core.setSecret).toHaveBeenCalledWith('acc-v3');
+      expect(core.setSecret).toHaveBeenCalledWith('id-v3');
+      expect(core.setSecret).toHaveBeenCalledWith('sec-v2');
     });
 
     test('rejects empty or invalid Base64 without leaking input value', () => {
@@ -116,7 +150,7 @@ describe('action/lib', () => {
   });
 
   describe('restoreClaspAuth', () => {
-    test('restores .clasprc.json and custom clasp_json_path', () => {
+    test('restores .clasprc.json and custom clasp_json_path with mode 0o600 and pre-write saveState', () => {
       const clasprcB64 = Buffer.from('{"token":"abc"}', 'utf8').toString(
         'base64',
       );
@@ -142,7 +176,7 @@ describe('action/lib', () => {
       expect(fs.writeFileSync).toHaveBeenCalledWith(
         expectedClasprc,
         '{"token":"abc"}',
-        'utf8',
+        { encoding: 'utf8', mode: 0o600 },
       );
       expect(fs.chmodSync).toHaveBeenCalledWith(expectedClasprc, 0o600);
       expect(core.saveState).toHaveBeenCalledWith(
@@ -150,13 +184,20 @@ describe('action/lib', () => {
         expectedClasprc,
       );
 
+      // saveState が writeFileSync より先に呼ばれていることを確認
+      const saveStateOrders = vi.mocked(core.saveState).mock
+        .invocationCallOrder;
+      const writeOrders = vi.mocked(fs.writeFileSync).mock.invocationCallOrder;
+      expect(saveStateOrders[0]).toBeLessThan(writeOrders[0] ?? Infinity);
+      expect(saveStateOrders[1]).toBeLessThan(writeOrders[1] ?? Infinity);
+
       expect(fs.mkdirSync).toHaveBeenCalledWith(path.dirname(expectedClasp), {
         recursive: true,
       });
       expect(fs.writeFileSync).toHaveBeenCalledWith(
         expectedClasp,
         '{"scriptId":"prod-123"}',
-        'utf8',
+        { encoding: 'utf8', mode: 0o600 },
       );
       expect(fs.chmodSync).toHaveBeenCalledWith(expectedClasp, 0o600);
       expect(core.saveState).toHaveBeenCalledWith(
@@ -164,6 +205,76 @@ describe('action/lib', () => {
         expectedClasp,
       );
       expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('warns when overwriting an existing regular file', () => {
+      const clasprcB64 = Buffer.from('{}', 'utf8').toString('base64');
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        if (name === 'clasprc_json') return clasprcB64;
+        return '';
+      });
+      vi.mocked(fs.lstatSync).mockReturnValue({
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+      } as fs.Stats);
+
+      restoreClaspAuth();
+
+      expect(core.warning).toHaveBeenCalledWith(
+        expect.stringContaining('Existing file found at'),
+      );
+      expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
+      expect(core.setFailed).not.toHaveBeenCalled();
+    });
+
+    test('refuses to overwrite a symbolic link target', () => {
+      const clasprcB64 = Buffer.from('{}', 'utf8').toString('base64');
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        if (name === 'clasprc_json') return clasprcB64;
+        return '';
+      });
+      vi.mocked(fs.lstatSync).mockReturnValue({
+        isSymbolicLink: () => true,
+        isDirectory: () => false,
+      } as fs.Stats);
+
+      restoreClaspAuth();
+
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+      expect(core.saveState).not.toHaveBeenCalled();
+      expect(core.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining('Refusing to write to symbolic link'),
+      );
+    });
+
+    test('rejects clasp_json_path whose real parent directory escapes workspace via symlink', () => {
+      const clasprcB64 = Buffer.from('{}', 'utf8').toString('base64');
+      const claspB64 = Buffer.from('{"scriptId":"id"}', 'utf8').toString(
+        'base64',
+      );
+      const workspace = path.resolve('/mock/workspace');
+      const symlinkDir = path.join(workspace, 'linked');
+
+      vi.mocked(core.getInput).mockImplementation((name: string) => {
+        if (name === 'clasprc_json') return clasprcB64;
+        if (name === 'clasp_json') return claspB64;
+        if (name === 'clasp_json_path') return 'linked/.clasp.json';
+        return '';
+      });
+
+      vi.mocked(fs.realpathSync).mockImplementation((p) => {
+        if (String(p) === symlinkDir) {
+          return path.resolve('/outside/secret');
+        }
+        return String(p);
+      });
+
+      restoreClaspAuth();
+
+      expect(fs.mkdirSync).not.toHaveBeenCalled();
+      expect(core.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining('inside the workspace'),
+      );
     });
 
     test('defaults clasp_json_path to .clasp.json when omitted', () => {
@@ -187,7 +298,7 @@ describe('action/lib', () => {
       expect(fs.writeFileSync).toHaveBeenCalledWith(
         expectedClasp,
         '{"scriptId":"id"}',
-        'utf8',
+        { encoding: 'utf8', mode: 0o600 },
       );
     });
 

@@ -185,9 +185,6 @@ importers:
 
   .:
     dependencies:
-      '@actions/core':
-        specifier: ^3.0.1
-        version: 3.0.1
       '@inquirer/prompts':
         specifier: ^8.8.2
         version: 8.8.2(@types/node@26.6.12)
@@ -195,6 +192,9 @@ importers:
         specifier: ^15.1.0
         version: 15.1.0
     devDependencies:
+      '@actions/core':
+        specifier: ^3.0.1
+        version: 3.0.1
       '@biomejs/biome':
         specifier: ^2.6.12
         version: 2.6.12

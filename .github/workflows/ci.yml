@@ -60,9 +60,12 @@ jobs:
           PACK_JSON="$(npm pack --dry-run --json --ignore-scripts)"
           node -e '
             const data = JSON.parse(process.argv[1]);
-            const files = data[0].files.map((f) => f.path);
+            const pkg = Array.isArray(data) ? data[0] : Object.values(data)[0];
+            const files = pkg.files.map((f) => f.path);
+            const fileSet = new Set(files);
             const forbidden = files.filter((p) =>
               p === "AGENTS.md" ||
+              p === "CHANGELOG.md" ||
               p.startsWith(".ai/") ||
               p.startsWith(".agents/") ||
               p.startsWith(".agent/") ||
@@ -70,13 +73,30 @@ jobs:
               p.startsWith(".local/") ||
               p.startsWith("scripts/") ||
               p.startsWith("tests/") ||
-              p.startsWith("src/")
+              p.startsWith("src/") ||
+              p.startsWith("dist/action/")
             );
             if (forbidden.length > 0) {
               console.error("Forbidden files found in npm tarball:", forbidden);
               process.exit(1);
             }
-            console.log("Tarball clean (" + files.length + " files).");
+            const required = [
+              "LICENSE",
+              "README.md",
+              "package.json",
+              "bin/clasp-auth.js",
+              "dist/cli.cjs",
+              "dist/index.mjs",
+              "dist/index.cjs",
+              "dist/index.d.mts",
+              "dist/index.d.cts",
+            ];
+            const missing = required.filter((p) => !fileSet.has(p));
+            if (missing.length > 0) {
+              console.error("Required files missing from npm tarball:", missing);
+              process.exit(1);
+            }
+            console.log("Tarball clean and complete (" + files.length + " files).");
           ' "$PACK_JSON"
 
   action-smoke-test:

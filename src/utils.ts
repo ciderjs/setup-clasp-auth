@@ -1,14 +1,13 @@
-// src/utils.ts (新規作成)
-
 import {
   type SpawnSyncOptionsWithStringEncoding,
   spawnSync,
 } from 'node:child_process';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
 export function getClasprcPath(): string {
   const homeEnvVar = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
-  const homeDir = process.env[homeEnvVar] || '';
+  const homeDir = process.env[homeEnvVar] || homedir();
   return path.join(homeDir, '.clasprc.json');
 }
 
@@ -25,6 +24,29 @@ const VALID_SECRET_NAME_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export function validateSecretName(name: string): boolean {
   return VALID_SECRET_NAME_REGEX.test(name);
+}
+
+const VALID_REPO_FORMAT_REGEX = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+export function validateRepoFormat(repo: string): boolean {
+  if (!VALID_REPO_FORMAT_REGEX.test(repo)) {
+    return false;
+  }
+  const [owner, name] = repo.split('/');
+  if (!owner || !name) {
+    return false;
+  }
+  if (
+    owner === '.' ||
+    owner === '..' ||
+    name === '.' ||
+    name === '..' ||
+    owner.includes('..') ||
+    name.includes('..')
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function encodeToBase64(content: string): string {
@@ -52,7 +74,7 @@ export function runGhCommand(args: string[], input?: string): string {
   const result = spawnSync('gh', args, options);
 
   if (result.error) {
-    if ((result.error as any).code === 'ENOENT') {
+    if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
       throw new Error('GitHub CLI (gh) not found. Please install it first.');
     }
     throw result.error;

@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import * as os from "os";
@@ -16475,6 +16475,38 @@ var ExitCode;
 	ExitCode[ExitCode["Failure"] = 1] = "Failure";
 })(ExitCode || (ExitCode = {}));
 /**
+* Registers a secret which will get masked from logs
+*
+* @param secret - Value of the secret to be masked
+* @remarks
+* This function instructs the Actions runner to mask the specified value in any
+* logs produced during the workflow run. Once registered, the secret value will
+* be replaced with asterisks (***) whenever it appears in console output, logs,
+* or error messages.
+*
+* This is useful for protecting sensitive information such as:
+* - API keys
+* - Access tokens
+* - Authentication credentials
+* - URL parameters containing signatures (SAS tokens)
+*
+* Note that masking only affects future logs; any previous appearances of the
+* secret in logs before calling this function will remain unmasked.
+*
+* @example
+* ```typescript
+* // Register an API token as a secret
+* const apiToken = "abc123xyz456";
+* setSecret(apiToken);
+*
+* // Now any logs containing this value will show *** instead
+* console.log(`Using token: ${apiToken}`); // Outputs: "Using token: ***"
+* ```
+*/
+function setSecret(secret) {
+	issueCommand("add-mask", {}, secret);
+}
+/**
 * Gets the value of an input.
 * Unless trimWhitespace is set to false in InputOptions, the value is also trimmed.
 * Returns an empty string if the value is not defined.
@@ -16541,6 +16573,70 @@ function getState(name) {
 	return process.env[`STATE_${name}`] || "";
 }
 // src/action/lib.ts
+const SENSITIVE_FIELD_NAMES = /* @__PURE__ */ new Set([
+	"access_token",
+	"refresh_token",
+	"client_secret",
+	"clientSecret",
+	"id_token"
+]);
+function collectSensitiveValues(value, secrets) {
+	if (typeof value !== "object" || value === null) return;
+	if (Array.isArray(value)) {
+		for (const item of value) collectSensitiveValues(item, secrets);
+		return;
+	}
+	for (const [key, entryValue] of Object.entries(value)) if (SENSITIVE_FIELD_NAMES.has(key) && typeof entryValue === "string" && entryValue.length > 0) secrets.add(entryValue);
+	else if (typeof entryValue === "object" && entryValue !== null) collectSensitiveValues(entryValue, secrets);
+}
+function maskDecodedJsonSecrets(decoded, parsed) {
+	const secrets = /* @__PURE__ */ new Set();
+	if (decoded.length > 0) secrets.add(decoded);
+	collectSensitiveValues(parsed, secrets);
+	for (const secret of secrets) setSecret(secret);
+}
+function assertDirectoryWithinWorkspace(workspaceRealPath, dirRealPath, claspJsonRelPath) {
+	const rel = relative(workspaceRealPath, dirRealPath);
+	if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error(`clasp_json_path must resolve inside the workspace: "${claspJsonRelPath}"`);
+}
+function findNearestExistingAncestor(dirPath) {
+	let current = dirPath;
+	while (!existsSync(current)) {
+		const parent = dirname(current);
+		if (parent === current) break;
+		current = parent;
+	}
+	return current;
+}
+function ensureSafeParentDirectory(workspace, targetFilePath, claspJsonRelPath) {
+	const workspaceRealPath = realpathSync(resolve(workspace));
+	const targetDir = dirname(targetFilePath);
+	const existingAncestor = findNearestExistingAncestor(targetDir);
+	assertDirectoryWithinWorkspace(workspaceRealPath, realpathSync(existingAncestor), claspJsonRelPath);
+	mkdirSync(targetDir, { recursive: true });
+	assertDirectoryWithinWorkspace(workspaceRealPath, realpathSync(targetDir), claspJsonRelPath);
+}
+function assertSafeTargetFile(filePath) {
+	try {
+		const stat = lstatSync(filePath);
+		if (stat.isSymbolicLink()) throw new Error(`Refusing to write to symbolic link: "${filePath}"`);
+		if (stat.isDirectory()) throw new Error(`Refusing to overwrite directory: "${filePath}"`);
+		return { existed: true };
+	} catch (error) {
+		if (error.code === "ENOENT") return { existed: false };
+		throw error;
+	}
+}
+function writeSecretFile(filePath, stateKey, content) {
+	const { existed } = assertSafeTargetFile(filePath);
+	if (existed) warning(`Existing file found at ${filePath}. It will be overwritten and removed during post cleanup.`);
+	saveState(stateKey, filePath);
+	writeFileSync(filePath, content, {
+		encoding: "utf8",
+		mode: 384
+	});
+	chmodSync(filePath, 384);
+}
 function resolveSafeClaspJsonPath(workspace, claspJsonRelPath) {
 	const trimmed = claspJsonRelPath.trim();
 	if (!trimmed) throw new Error("clasp_json_path must not be empty");
@@ -16563,28 +16659,24 @@ function decodeBase64Json(input, inputName) {
 		throw new Error(`Decoded "${inputName}" is not valid JSON`);
 	}
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`Decoded "${inputName}" must be a JSON object`);
+	maskDecodedJsonSecrets(decoded, parsed);
 	return decoded;
 }
 function restoreClaspAuth() {
 	try {
 		const clasprcJson = getInput("clasprc_json", { required: true });
 		const clasprcPath = join(homedir(), ".clasprc.json");
-		const clasprcDecoded = decodeBase64Json(clasprcJson, "clasprc_json");
-		writeFileSync(clasprcPath, clasprcDecoded, "utf8");
-		chmodSync(clasprcPath, 384);
+		writeSecretFile(clasprcPath, "clasprc_path", decodeBase64Json(clasprcJson, "clasprc_json"));
 		info(`✅ Restored .clasprc.json to ${clasprcPath}`);
-		saveState("clasprc_path", clasprcPath);
 		const claspJson = getInput("clasp_json");
 		if (claspJson) {
 			const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
 			const claspJsonRelPath = getInput("clasp_json_path") || ".clasp.json";
 			const claspJsonPath = resolveSafeClaspJsonPath(workspace, claspJsonRelPath);
 			const claspJsonDecoded = decodeBase64Json(claspJson, "clasp_json");
-			mkdirSync(dirname(claspJsonPath), { recursive: true });
-			writeFileSync(claspJsonPath, claspJsonDecoded, "utf8");
-			chmodSync(claspJsonPath, 384);
+			ensureSafeParentDirectory(workspace, claspJsonPath, claspJsonRelPath);
+			writeSecretFile(claspJsonPath, "clasp_json_path", claspJsonDecoded);
 			info(`✅ Restored ${claspJsonRelPath} to ${claspJsonPath}`);
-			saveState("clasp_json_path", claspJsonPath);
 		}
 	} catch (error) {
 		if (error instanceof Error) setFailed(error.message);

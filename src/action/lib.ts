@@ -1,13 +1,151 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  realpathSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as core from '@actions/core';
+
+const SENSITIVE_FIELD_NAMES = new Set([
+  'access_token',
+  'refresh_token',
+  'client_secret',
+  'clientSecret',
+  'id_token',
+]);
+
+function collectSensitiveValues(value: unknown, secrets: Set<string>): void {
+  if (typeof value !== 'object' || value === null) {
+    return;
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectSensitiveValues(item, secrets);
+    }
+    return;
+  }
+
+  for (const [key, entryValue] of Object.entries(value)) {
+    if (
+      SENSITIVE_FIELD_NAMES.has(key) &&
+      typeof entryValue === 'string' &&
+      entryValue.length > 0
+    ) {
+      secrets.add(entryValue);
+    } else if (typeof entryValue === 'object' && entryValue !== null) {
+      collectSensitiveValues(entryValue, secrets);
+    }
+  }
+}
+
+function maskDecodedJsonSecrets(
+  decoded: string,
+  parsed: Record<string, unknown>,
+): void {
+  const secrets = new Set<string>();
+  if (decoded.length > 0) {
+    secrets.add(decoded);
+  }
+  collectSensitiveValues(parsed, secrets);
+  for (const secret of secrets) {
+    core.setSecret(secret);
+  }
+}
+
+function assertDirectoryWithinWorkspace(
+  workspaceRealPath: string,
+  dirRealPath: string,
+  claspJsonRelPath: string,
+): void {
+  const rel = relative(workspaceRealPath, dirRealPath);
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(
+      `clasp_json_path must resolve inside the workspace: "${claspJsonRelPath}"`,
+    );
+  }
+}
+
+function findNearestExistingAncestor(dirPath: string): string {
+  let current = dirPath;
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+  return current;
+}
+
+function ensureSafeParentDirectory(
+  workspace: string,
+  targetFilePath: string,
+  claspJsonRelPath: string,
+): void {
+  const workspaceRealPath = realpathSync(resolve(workspace));
+  const targetDir = dirname(targetFilePath);
+
+  // mkdirSync 前に既存の最深祖先ディレクトリの実体パスを検証（シンボリックリンク経由の外部ディレクトリ作成を防止）
+  const existingAncestor = findNearestExistingAncestor(targetDir);
+  const existingAncestorRealPath = realpathSync(existingAncestor);
+  assertDirectoryWithinWorkspace(
+    workspaceRealPath,
+    existingAncestorRealPath,
+    claspJsonRelPath,
+  );
+
+  mkdirSync(targetDir, { recursive: true });
+
+  // mkdirSync 後にも親ディレクトリの実体パスを再検証
+  const targetDirRealPath = realpathSync(targetDir);
+  assertDirectoryWithinWorkspace(
+    workspaceRealPath,
+    targetDirRealPath,
+    claspJsonRelPath,
+  );
+}
+
+function assertSafeTargetFile(filePath: string): { existed: boolean } {
+  try {
+    const stat = lstatSync(filePath);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Refusing to write to symbolic link: "${filePath}"`);
+    }
+    if (stat.isDirectory()) {
+      throw new Error(`Refusing to overwrite directory: "${filePath}"`);
+    }
+    return { existed: true };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { existed: false };
+    }
+    throw error;
+  }
+}
+
+function writeSecretFile(
+  filePath: string,
+  stateKey: string,
+  content: string,
+): void {
+  const { existed } = assertSafeTargetFile(filePath);
+  if (existed) {
+    core.warning(
+      `Existing file found at ${filePath}. It will be overwritten and removed during post cleanup.`,
+    );
+  }
+
+  // 書き込み・権限設定の途中失敗時にも post クリーンアップが動作するよう先行登録する
+  core.saveState(stateKey, filePath);
+  writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
+  chmodSync(filePath, 0o600);
+}
 
 export function resolveSafeClaspJsonPath(
   workspace: string,
@@ -57,6 +195,8 @@ export function decodeBase64Json(input: string, inputName: string): string {
     throw new Error(`Decoded "${inputName}" must be a JSON object`);
   }
 
+  maskDecodedJsonSecrets(decoded, parsed as Record<string, unknown>);
+
   return decoded;
 }
 
@@ -66,12 +206,8 @@ export function restoreClaspAuth(): void {
     const clasprcJson = core.getInput('clasprc_json', { required: true });
     const clasprcPath = join(homedir(), '.clasprc.json');
     const clasprcDecoded = decodeBase64Json(clasprcJson, 'clasprc_json');
-    writeFileSync(clasprcPath, clasprcDecoded, 'utf8');
-    chmodSync(clasprcPath, 0o600);
+    writeSecretFile(clasprcPath, 'clasprc_path', clasprcDecoded);
     core.info(`✅ Restored .clasprc.json to ${clasprcPath}`);
-
-    // 復元したパスを state に保存（post アクションで削除するため）
-    core.saveState('clasprc_path', clasprcPath);
 
     // .clasp.json の復元（optional）
     const claspJson = core.getInput('clasp_json');
@@ -84,12 +220,9 @@ export function restoreClaspAuth(): void {
         claspJsonRelPath,
       );
       const claspJsonDecoded = decodeBase64Json(claspJson, 'clasp_json');
-      mkdirSync(dirname(claspJsonPath), { recursive: true });
-      writeFileSync(claspJsonPath, claspJsonDecoded, 'utf8');
-      chmodSync(claspJsonPath, 0o600);
+      ensureSafeParentDirectory(workspace, claspJsonPath, claspJsonRelPath);
+      writeSecretFile(claspJsonPath, 'clasp_json_path', claspJsonDecoded);
       core.info(`✅ Restored ${claspJsonRelPath} to ${claspJsonPath}`);
-
-      core.saveState('clasp_json_path', claspJsonPath);
     }
   } catch (error) {
     if (error instanceof Error) {

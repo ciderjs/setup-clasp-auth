@@ -1,19 +1,26 @@
-// src/uploadSecrets.ts
-
-// execSync, existsSync, readFileSync の import は削除または整理
 import { existsSync, readFileSync } from 'node:fs';
 import {
   getClaspJsonPath,
   getClasprcPath,
   runGhCommand,
+  validateRepoFormat,
   validateSecretName,
 } from './utils';
+import { validateClaspConfig, validateClaspProjectConfig } from './validation';
 
 export function checkRepoAccess(repo: string): {
   exists: boolean;
   canPush: boolean;
   error?: string;
 } {
+  if (!validateRepoFormat(repo)) {
+    return {
+      exists: false,
+      canPush: false,
+      error: 'Invalid repository format',
+    };
+  }
+
   try {
     // リポジトリ情報を取得
     const output = runGhCommand(['api', `repos/${repo}`]);
@@ -25,6 +32,9 @@ export function checkRepoAccess(repo: string): {
   } catch (error) {
     // エラー理由を判別
     const message = error instanceof Error ? error.message : '';
+    if (message.includes('GitHub CLI (gh) not found')) {
+      return { exists: false, canPush: false, error: 'gh command missing' };
+    }
     if (message.includes('404') || message.includes('Not Found')) {
       return { exists: false, canPush: false, error: 'Repository not found' };
     }
@@ -39,10 +49,26 @@ export function checkRepoAccess(repo: string): {
   }
 }
 
-export function validateRepoAccess(repo: string) {
-  const { exists, canPush } = checkRepoAccess(repo);
+export function validateRepoAccess(repo: string): boolean {
+  const { exists, canPush, error } = checkRepoAccess(repo);
+  if (error === 'Invalid repository format') {
+    console.error(
+      `❌ リポジトリ名の形式が不正です: "${repo}"（"owner/repo" 形式で指定してください）。`,
+    );
+    return false;
+  }
+  if (error === 'gh command missing') {
+    console.error(
+      '❌ GitHub CLI (gh) が見つかりません。https://cli.github.com/ からインストールしてください。',
+    );
+    return false;
+  }
   if (!exists) {
-    console.error(`❌ リポジトリ "${repo}" は存在しません。`);
+    if (error && error !== 'Repository not found') {
+      console.error(`❌ リポジトリ "${repo}" の確認に失敗しました: ${error}`);
+    } else {
+      console.error(`❌ リポジトリ "${repo}" は存在しません。`);
+    }
     return false;
   }
   if (!canPush) {
@@ -80,7 +106,14 @@ export function isClaspSecretName(name: string): boolean {
  * .clasp.json（または claspFile で指定されたファイル）が存在する場合、
  * CLASP_JSON（または secretName で指定された名前）として登録する
  */
-export function uploadSecrets(repo: string, options?: UploadOptions) {
+export function uploadSecrets(repo: string, options?: UploadOptions): void {
+  if (!validateRepoFormat(repo)) {
+    console.error(
+      `❌ Invalid repository format: "${repo}". Expected "owner/repo".`,
+    );
+    process.exit(1);
+  }
+
   const claspSecretKey = options?.secretName || CLASP_JSON_SECRET_KEY;
   if (!validateSecretName(claspSecretKey)) {
     console.error(
@@ -118,35 +151,51 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
   const envArgs = options?.env ? ['--env', options.env] : [];
   const envSuffix = options?.env ? ` [env: ${options.env}]` : '';
 
-  // .clasprc.json の読み込み・エンコード
+  // .clasprc.json の読み込み・構文/スキーマ検証・エンコード
   // 再JSON化することでフラット化
-  let encoded: string;
+  let rawClasprc: string;
+  let parsedClasprc: unknown;
   try {
-    const content = JSON.stringify(
-      JSON.parse(readFileSync(clasprcPath, 'utf8').trim()),
-    );
-    encoded = Buffer.from(content, 'utf8').toString('base64');
+    rawClasprc = readFileSync(clasprcPath, 'utf8').trim();
+    parsedClasprc = JSON.parse(rawClasprc);
   } catch (e) {
     console.error('❌ Invalid JSON in .clasprc.json. Aborting upload.');
     if (e instanceof Error) console.error(e.message);
     process.exit(1);
   }
 
-  // .clasp.json が存在する場合はアップロード前に読み込み・JSON検証を行う
+  if (!validateClaspConfig(rawClasprc)) {
+    console.error('❌ Invalid .clasprc.json format. Aborting upload.');
+    process.exit(1);
+  }
+  const encoded = Buffer.from(JSON.stringify(parsedClasprc), 'utf8').toString(
+    'base64',
+  );
+
+  // .clasp.json が存在する場合はアップロード前に読み込み・JSON/スキーマ検証を行う
   let claspJsonEncoded: string | undefined;
   if (claspJsonExists) {
+    let rawClaspJson: string;
+    let parsedClaspJson: unknown;
     try {
-      const claspJsonContent = JSON.stringify(
-        JSON.parse(readFileSync(claspJsonPath, 'utf8').trim()),
-      );
-      claspJsonEncoded = Buffer.from(claspJsonContent, 'utf8').toString(
-        'base64',
-      );
+      rawClaspJson = readFileSync(claspJsonPath, 'utf8').trim();
+      parsedClaspJson = JSON.parse(rawClaspJson);
     } catch (e) {
       console.error(`❌ Invalid JSON in ${claspFileName}. Aborting upload.`);
       if (e instanceof Error) console.error(e.message);
       process.exit(1);
     }
+
+    if (!validateClaspProjectConfig(rawClaspJson)) {
+      console.error(
+        `❌ Invalid ${claspFileName} format (scriptId is required). Aborting upload.`,
+      );
+      process.exit(1);
+    }
+    claspJsonEncoded = Buffer.from(
+      JSON.stringify(parsedClaspJson),
+      'utf8',
+    ).toString('base64');
   }
 
   // .clasprc.json のアップロード
@@ -188,11 +237,59 @@ export function uploadSecrets(repo: string, options?: UploadOptions) {
   }
 }
 
+function isSecretNotFoundError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  if (
+    message.includes('GitHub CLI (gh) not found') ||
+    /\b(401|403)\b/.test(message) ||
+    /permission denied|forbidden|unauthorized|authentication/i.test(message)
+  ) {
+    return false;
+  }
+  return /\b404\b/.test(message) || /\bnot found\b/i.test(message);
+}
+
+function deleteSingleSecret(
+  secretName: string,
+  repo: string,
+  envArgs: string[],
+  envSuffix: string,
+): boolean {
+  try {
+    runGhCommand(['secret', 'delete', secretName, '-R', repo, ...envArgs]);
+
+    console.log(`🗑️ Deleted ${secretName} from GitHub Secrets${envSuffix}`);
+    return true;
+  } catch (error) {
+    if (isSecretNotFoundError(error)) {
+      console.warn(
+        `⚠️ Secret ${secretName} not found in GitHub Secrets${envSuffix} (skipped)`,
+      );
+      return true;
+    }
+
+    console.error(
+      `❌ Failed to delete ${secretName} from GitHub Secrets${envSuffix}`,
+    );
+    if (error instanceof Error) {
+      console.error(error.message);
+    }
+    return false;
+  }
+}
+
 /**
  * Secrets を削除する
  * secretName が明示指定された場合はその Secret のみを削除し、CLASPRC_JSON は保護する
  */
-export function deleteSecrets(repo: string, options?: DeleteOptions) {
+export function deleteSecrets(repo: string, options?: DeleteOptions): void {
+  if (!validateRepoFormat(repo)) {
+    console.error(
+      `❌ Invalid repository format: "${repo}". Expected "owner/repo".`,
+    );
+    process.exit(1);
+  }
+
   const envArgs = options?.env ? ['--env', options.env] : [];
   const envSuffix = options?.env ? ` [env: ${options.env}]` : '';
 
@@ -210,53 +307,22 @@ export function deleteSecrets(repo: string, options?: DeleteOptions) {
       process.exit(1);
     }
 
-    try {
-      runGhCommand([
-        'secret',
-        'delete',
-        options.secretName,
-        '-R',
-        repo,
-        ...envArgs,
-      ]);
-
-      console.log(
-        `🗑️ Deleted ${options.secretName} from GitHub Secrets${envSuffix}`,
-      );
-    } catch {
-      console.warn(
-        `❌ Failed to delete ${options.secretName} from GitHub Secrets (may not exist)`,
-      );
+    const ok = deleteSingleSecret(options.secretName, repo, envArgs, envSuffix);
+    if (!ok) {
+      process.exit(1);
     }
     return;
   }
 
-  try {
-    runGhCommand(['secret', 'delete', SECRET_KEY, '-R', repo, ...envArgs]);
+  const clasprcOk = deleteSingleSecret(SECRET_KEY, repo, envArgs, envSuffix);
+  const claspJsonOk = deleteSingleSecret(
+    CLASP_JSON_SECRET_KEY,
+    repo,
+    envArgs,
+    envSuffix,
+  );
 
-    console.log(`🗑️ Deleted ${SECRET_KEY} from GitHub Secrets${envSuffix}`);
-  } catch {
-    console.warn(
-      `❌ Failed to delete ${SECRET_KEY} from GitHub Secrets (may not exist)`,
-    );
-  }
-
-  try {
-    runGhCommand([
-      'secret',
-      'delete',
-      CLASP_JSON_SECRET_KEY,
-      '-R',
-      repo,
-      ...envArgs,
-    ]);
-
-    console.log(
-      `🗑️ Deleted ${CLASP_JSON_SECRET_KEY} from GitHub Secrets${envSuffix}`,
-    );
-  } catch {
-    console.warn(
-      `❌ Failed to delete ${CLASP_JSON_SECRET_KEY} from GitHub Secrets (may not exist)`,
-    );
+  if (!clasprcOk || !claspJsonOk) {
+    process.exit(1);
   }
 }
