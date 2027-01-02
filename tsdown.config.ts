@@ -2,14 +2,24 @@ import { defineConfig } from 'tsdown';
 
 export default defineConfig([
   {
-    entry: { cli: 'src/cli.ts' },
+    entry: { index: 'src/index.ts' },
     outDir: 'dist',
     format: ['esm', 'cjs'],
     platform: 'node',
     fixedExtension: true,
     shims: true,
-    dts: false,
+    dts: true,
     clean: true,
+  },
+  {
+    entry: { cli: 'src/cli.ts' },
+    outDir: 'dist',
+    format: ['cjs'],
+    platform: 'node',
+    fixedExtension: true,
+    shims: true,
+    dts: false,
+    clean: false,
     deps: {
       neverBundle: ['@inquirer/prompts', 'commander'],
     },

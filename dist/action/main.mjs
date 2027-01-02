@@ -1,4 +1,4 @@
-import { restoreClaspAuth } from "./lib-e3c806db.mjs";
+import { restoreClaspAuth } from "./lib-3ce045cb.mjs";
 // src/action/main.ts
 restoreClaspAuth();
 export {};

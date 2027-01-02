@@ -9,7 +9,7 @@ on:
       dry_run:
         description: 'Run npm publish with --dry-run without actually publishing'
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -74,11 +74,71 @@ jobs:
       - name: Run CI checks
         run: pnpm run ci
 
+      - name: Verify dist/action is up to date
+        run: |
+          if [ -n "$(git status --porcelain -- dist/action)" ]; then
+            echo "Error: dist/action is out of date. Run 'pnpm run build' and commit the updated files." >&2
+            git status --short -- dist/action >&2
+            exit 1
+          fi
+
+      - name: Verify npm tarball hygiene
+        run: |
+          PACK_JSON="$(npm pack --dry-run --json --ignore-scripts)"
+          node -e '
+            const data = JSON.parse(process.argv[1]);
+            const pkg = Array.isArray(data) ? data[0] : Object.values(data)[0];
+            const files = pkg.files.map((f) => f.path);
+            const fileSet = new Set(files);
+            const forbidden = files.filter((p) =>
+              p === "AGENTS.md" ||
+              p === "CHANGELOG.md" ||
+              p.startsWith(".ai/") ||
+              p.startsWith(".agents/") ||
+              p.startsWith(".agent/") ||
+              p.startsWith(".docs/") ||
+              p.startsWith(".local/") ||
+              p.startsWith("scripts/") ||
+              p.startsWith("tests/") ||
+              p.startsWith("src/") ||
+              p.startsWith("dist/action/")
+            );
+            if (forbidden.length > 0) {
+              console.error("Forbidden files found in npm tarball:", forbidden);
+              process.exit(1);
+            }
+            const required = [
+              "LICENSE",
+              "README.md",
+              "package.json",
+              "bin/clasp-auth.js",
+              "dist/cli.cjs",
+              "dist/index.mjs",
+              "dist/index.cjs",
+              "dist/index.d.mts",
+              "dist/index.d.cts",
+            ];
+            const missing = required.filter((p) => !fileSet.has(p));
+            if (missing.length > 0) {
+              console.error("Required files missing from npm tarball:", missing);
+              process.exit(1);
+            }
+            console.log("Tarball clean and complete (" + files.length + " files).");
+          ' "$PACK_JSON"
+
       - name: Publish to npm
         env:
           DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
+          PKG_NAME=$(node -p "require('./package.json').name")
           PKG_VERSION=$(node -p "require('./package.json').version")
+          if [ "$DRY_RUN" != "true" ]; then
+            PUBLISHED_VERSION=$(npm view "${PKG_NAME}@${PKG_VERSION}" version --registry=https://registry.npmjs.org 2>/dev/null || true)
+            if [ "$PUBLISHED_VERSION" = "$PKG_VERSION" ]; then
+              echo "Version ${PKG_NAME}@${PKG_VERSION} is already published on npm. Skipping npm publish."
+              exit 0
+            fi
+          fi
           PUBLISH_ARGS=(--provenance --access public --ignore-scripts)
           if [[ "$PKG_VERSION" == *-* ]]; then
             PUBLISH_ARGS+=(--tag next)

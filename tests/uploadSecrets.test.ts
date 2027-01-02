@@ -1,19 +1,37 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import * as pkgIndex from '../src/index';
 import {
   checkRepoAccess,
   deleteSecrets,
   isClaspSecretName,
   uploadSecrets,
+  validateRepoAccess,
 } from '../src/uploadSecrets';
-import { validateSecretName } from '../src/utils';
+import {
+  getClasprcPath,
+  validateRepoFormat,
+  validateSecretName,
+} from '../src/utils';
 
 vi.mock('node:child_process', () => ({
   spawnSync: vi.fn(),
 }));
 vi.mock('node:fs');
+
+const VALID_CLASPRC_V3 = {
+  tokens: {
+    default: {
+      type: 'authorized_user',
+      client_id: 'client-id.apps.googleusercontent.com',
+      client_secret: 'client-secret-value',
+      refresh_token: '1//refresh-token',
+    },
+  },
+};
 
 describe('uploadSecrets', () => {
   afterEach(() => {
@@ -39,9 +57,41 @@ describe('uploadSecrets', () => {
     } as any);
   };
 
-  describe('checkRepoAccess', () => {
+  describe('library entry point (src/index.ts)', () => {
+    test('exports public API without executing CLI side effects', () => {
+      expect(typeof pkgIndex.checkRepoAccess).toBe('function');
+      expect(typeof pkgIndex.validateRepoAccess).toBe('function');
+      expect(typeof pkgIndex.uploadSecrets).toBe('function');
+      expect(typeof pkgIndex.deleteSecrets).toBe('function');
+      expect(typeof pkgIndex.validateClaspConfig).toBe('function');
+      expect(typeof pkgIndex.validateClaspProjectConfig).toBe('function');
+      expect(typeof pkgIndex.validateRepoFormat).toBe('function');
+      expect(pkgIndex.SECRET_KEY).toBe('CLASPRC_JSON');
+      expect(pkgIndex.CLASP_JSON_SECRET_KEY).toBe('CLASP_JSON');
+    });
+  });
+
+  describe('validateRepoFormat', () => {
+    test('accepts valid owner/repo strings', () => {
+      expect(validateRepoFormat('owner/repo')).toBe(true);
+      expect(validateRepoFormat('ciderjs/setup-clasp-auth')).toBe(true);
+      expect(validateRepoFormat('my_org.1/my-repo_2.0')).toBe(true);
+      expect(validateRepoFormat('owner/my..repo')).toBe(true);
+    });
+
+    test('rejects invalid repository formats', () => {
+      expect(validateRepoFormat('')).toBe(false);
+      expect(validateRepoFormat('owner-only')).toBe(false);
+      expect(validateRepoFormat('owner/repo/extra')).toBe(false);
+      expect(validateRepoFormat('../repo')).toBe(false);
+      expect(validateRepoFormat('owner/..')).toBe(false);
+      expect(validateRepoFormat('owner/repo?foo=bar')).toBe(false);
+      expect(validateRepoFormat('owner/repo name')).toBe(false);
+    });
+  });
+
+  describe('checkRepoAccess & validateRepoAccess', () => {
     test('should return exists: true and canPush: true when repo exists and user has push access', () => {
-      // 成功時のレスポンスをモック
       mockSpawn({
         stdout: JSON.stringify({ permissions: { push: true } }),
         status: 0,
@@ -49,7 +99,6 @@ describe('uploadSecrets', () => {
 
       const result = checkRepoAccess('owner/repo');
 
-      // 引数が配列で渡されているかチェック
       expect(spawnSync).toHaveBeenCalledWith(
         'gh',
         ['api', 'repos/owner/repo'],
@@ -69,8 +118,26 @@ describe('uploadSecrets', () => {
       expect(result).toEqual({ exists: true, canPush: false });
     });
 
+    test('should reject invalid repo format without invoking gh', () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+
+      const result = checkRepoAccess('../invalid/repo');
+      expect(result).toEqual({
+        exists: false,
+        canPush: false,
+        error: 'Invalid repository format',
+      });
+      expect(spawnSync).not.toHaveBeenCalled();
+
+      expect(validateRepoAccess('../invalid/repo')).toBe(false);
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('形式が不正'),
+      );
+    });
+
     test('should return exists: false when repo not found (404)', () => {
-      // gh コマンドがエラー終了(status: 1)し、stderrに404を含む場合
       mockSpawn({
         status: 1,
         stderr: 'Not Found',
@@ -85,44 +152,42 @@ describe('uploadSecrets', () => {
       });
     });
 
-    test('should return error when gh command is missing', () => {
-      // spawnSync自体がエラーを投げる（コマンドが見つからない場合など）
+    test('should report gh missing error clearly instead of repository not found', () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+
       vi.mocked(spawnSync).mockReturnValue({
         error: { code: 'ENOENT' } as any,
         status: null,
       } as any);
 
       const result = checkRepoAccess('owner/repo');
-
       expect(result.error).toBe('gh command missing');
+
+      expect(validateRepoAccess('owner/repo')).toBe(false);
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('GitHub CLI (gh) が見つかりません'),
+      );
     });
   });
 
   describe('uploadSecrets', () => {
     test('should upload .clasprc.json and .clasp.json when both exist', () => {
-      const clasprcData = {
-        token: {
-          access_token: 'token',
-          expiry_date: 123456,
-        },
-      };
       const claspJsonData = {
         scriptId: 'test-script-id',
         rootDir: './src',
       };
 
-      // 両ファイルとも存在する
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync)
-        .mockReturnValueOnce(JSON.stringify(clasprcData))
+        .mockReturnValueOnce(JSON.stringify(VALID_CLASPRC_V3))
         .mockReturnValueOnce(JSON.stringify(claspJsonData));
 
-      // gh secret set の成功をモック
       mockSpawn({ status: 0 });
 
       uploadSecrets('owner/repo');
 
-      // .clasprc.json と .clasp.json の両方がアップロードされる
       expect(spawnSync).toHaveBeenCalledTimes(2);
       expect(spawnSync).toHaveBeenCalledWith(
         'gh',
@@ -141,24 +206,17 @@ describe('uploadSecrets', () => {
     });
 
     test('should upload only .clasprc.json when .clasp.json does not exist', () => {
-      const clasprcData = {
-        token: {
-          access_token: 'token',
-          expiry_date: 123456,
-        },
-      };
-
-      // .clasprc.json は存在するが .clasp.json は存在しない
       vi.mocked(fs.existsSync)
         .mockReturnValueOnce(true) // .clasprc.json
         .mockReturnValueOnce(false); // .clasp.json
-      vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify(clasprcData));
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify(VALID_CLASPRC_V3),
+      );
 
       mockSpawn({ status: 0 });
 
       uploadSecrets('owner/repo');
 
-      // .clasprc.json のみアップロードされる
       expect(spawnSync).toHaveBeenCalledTimes(1);
       expect(spawnSync).toHaveBeenCalledWith(
         'gh',
@@ -179,13 +237,24 @@ describe('uploadSecrets', () => {
       expect(mockExit).toHaveBeenCalledWith(1);
     });
 
+    test('should exit with code 1 when repo format is invalid', () => {
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      expect(() => uploadSecrets('invalid-repo')).toThrow(
+        'process.exit called',
+      );
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(spawnSync).not.toHaveBeenCalled();
+    });
+
     test('should use custom projectDir for .clasp.json', () => {
-      const clasprcData = { token: { access_token: 'token' } };
       const claspJsonData = { scriptId: 'custom-id' };
 
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync)
-        .mockReturnValueOnce(JSON.stringify(clasprcData))
+        .mockReturnValueOnce(JSON.stringify(VALID_CLASPRC_V3))
         .mockReturnValueOnce(JSON.stringify(claspJsonData));
 
       mockSpawn({ status: 0 });
@@ -193,19 +262,17 @@ describe('uploadSecrets', () => {
       uploadSecrets('owner/repo', { projectDir: '/custom/project' });
 
       expect(spawnSync).toHaveBeenCalledTimes(2);
-      // .clasp.json のパスが custom projectDir 配下であることを確認
       expect(fs.existsSync).toHaveBeenCalledWith(
         path.join('/custom/project', '.clasp.json'),
       );
     });
 
     test('should upload custom claspFile with custom secretName', () => {
-      const clasprcData = { token: { access_token: 'token' } };
       const claspJsonData = { scriptId: 'prod-id' };
 
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync)
-        .mockReturnValueOnce(JSON.stringify(clasprcData))
+        .mockReturnValueOnce(JSON.stringify(VALID_CLASPRC_V3))
         .mockReturnValueOnce(JSON.stringify(claspJsonData));
 
       mockSpawn({ status: 0 });
@@ -233,12 +300,11 @@ describe('uploadSecrets', () => {
     });
 
     test('should pass --env option to gh secret set when env is provided', () => {
-      const clasprcData = { token: { access_token: 'token' } };
       const claspJsonData = { scriptId: 'dev-id' };
 
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync)
-        .mockReturnValueOnce(JSON.stringify(clasprcData))
+        .mockReturnValueOnce(JSON.stringify(VALID_CLASPRC_V3))
         .mockReturnValueOnce(JSON.stringify(claspJsonData));
 
       mockSpawn({ status: 0 });
@@ -301,10 +367,26 @@ describe('uploadSecrets', () => {
       expect(spawnSync).not.toHaveBeenCalled();
     });
 
+    test('should exit with code 1 when .clasprc.json fails schema validation', () => {
+      vi.mocked(fs.existsSync)
+        .mockReturnValueOnce(true)
+        .mockReturnValueOnce(false);
+      vi.mocked(fs.readFileSync).mockReturnValueOnce(
+        JSON.stringify({ token: { access_token: 'only-access' } }),
+      );
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      expect(() => uploadSecrets('owner/repo')).toThrow('process.exit called');
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(spawnSync).not.toHaveBeenCalled();
+    });
+
     test('should exit with code 1 before uploading CLASPRC_JSON when claspFile has invalid JSON', () => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync)
-        .mockReturnValueOnce(JSON.stringify({ token: { access_token: 't' } }))
+        .mockReturnValueOnce(JSON.stringify(VALID_CLASPRC_V3))
         .mockReturnValueOnce('{ invalid json');
       const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
         throw new Error('process.exit called');
@@ -312,6 +394,22 @@ describe('uploadSecrets', () => {
 
       expect(() =>
         uploadSecrets('owner/repo', { claspFile: '.clasp-broken.json' }),
+      ).toThrow('process.exit called');
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(spawnSync).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 before uploading CLASPRC_JSON when claspFile fails schema validation', () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync)
+        .mockReturnValueOnce(JSON.stringify(VALID_CLASPRC_V3))
+        .mockReturnValueOnce(JSON.stringify({ rootDir: './dist' }));
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      expect(() =>
+        uploadSecrets('owner/repo', { claspFile: '.clasp-no-id.json' }),
       ).toThrow('process.exit called');
       expect(mockExit).toHaveBeenCalledWith(1);
       expect(spawnSync).not.toHaveBeenCalled();
@@ -339,7 +437,6 @@ describe('uploadSecrets', () => {
 
       deleteSecrets('owner/repo');
 
-      // CLASPRC_JSON と CLASP_JSON の両方が削除される
       expect(spawnSync).toHaveBeenCalledTimes(2);
       expect(spawnSync).toHaveBeenCalledWith(
         'gh',
@@ -353,25 +450,348 @@ describe('uploadSecrets', () => {
       );
     });
 
-    test('should warn if deleting a secret fails', () => {
+    test('should warn and succeed when secret does not exist (404 / not found)', () => {
       const consoleWarnSpy = vi
         .spyOn(console, 'warn')
         .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
 
-      // 削除失敗をモック
-      mockSpawn({
-        status: 1,
-        stderr: 'secret not found',
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        return {
+          stdout: '',
+          stderr: 'HTTP 404: Not Found (secret not found)',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', 'HTTP 404: Not Found (secret not found)', null],
+        } as any;
       });
 
       deleteSecrets('owner/repo');
 
       expect(consoleWarnSpy).toHaveBeenCalledWith(
-        '❌ Failed to delete CLASPRC_JSON from GitHub Secrets (may not exist)',
+        expect.stringContaining('CLASPRC_JSON'),
       );
       expect(consoleWarnSpy).toHaveBeenCalledWith(
-        '❌ Failed to delete CLASP_JSON from GitHub Secrets (may not exist)',
+        expect.stringContaining('CLASP_JSON'),
       );
+      expect(mockExit).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 when repository does not exist on 404 response', () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      mockSpawn({
+        status: 1,
+        stderr: 'HTTP 404: Not Found',
+      });
+
+      expect(() =>
+        deleteSecrets('owner/missing-repo', { secretName: 'CLASP_JSON_PROD' }),
+      ).toThrow('process.exit called');
+
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['api', 'repos/owner/missing-repo'],
+        expect.anything(),
+      );
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('存在しません'),
+      );
+      expect(mockExit).toHaveBeenCalledWith(1);
+    });
+
+    test('should exit with code 1 when deleting fails due to permission or auth error', () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      mockSpawn({
+        status: 1,
+        stderr: 'HTTP 403: Resource not accessible by integration',
+      });
+
+      expect(() => deleteSecrets('owner/repo')).toThrow('process.exit called');
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to delete CLASPRC_JSON'),
+      );
+      expect(mockExit).toHaveBeenCalledWith(1);
+    });
+
+    test('should exit with code 1 when deleting a custom secret fails due to non-404 error', () => {
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      mockSpawn({
+        status: 1,
+        stderr: 'HTTP 401: Bad credentials',
+      });
+
+      expect(() =>
+        deleteSecrets('owner/repo', { secretName: 'CLASP_JSON_PROD' }),
+      ).toThrow('process.exit called');
+      expect(mockExit).toHaveBeenCalledWith(1);
+    });
+
+    test('should warn and succeed for missing secrets whose names contain auth keywords', () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      for (const secretName of [
+        'CLASP_JSON_AUTHENTICATION',
+        'CLASP_JSON_FORBIDDEN',
+        'CLASP_JSON_UNAUTHORIZED',
+      ]) {
+        vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+          const argList = (args ?? []) as string[];
+          if (argList[0] === 'api' && argList[1] === 'repos/owner/repo') {
+            return {
+              stdout: JSON.stringify({ permissions: { push: true } }),
+              stderr: '',
+              status: 0,
+              error: null,
+              pid: 123,
+              signal: null,
+              output: ['', '', null],
+            } as any;
+          }
+          return {
+            stdout: '',
+            stderr: `failed to delete secret ${secretName}: HTTP 404: Not Found`,
+            status: 1,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        });
+        deleteSecrets('owner/repo', { secretName });
+      }
+
+      expect(consoleWarnSpy).toHaveBeenCalledTimes(3);
+      expect(mockExit).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 when deletion fails with HTTP 500 for a repository containing 404 in its name', () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo-404') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        return {
+          stdout: '',
+          stderr:
+            'failed to delete secret CLASP_JSON_PROD: HTTP 500 (https://api.github.com/repos/owner/repo-404/actions/secrets/CLASP_JSON_PROD)',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', '', null],
+        } as any;
+      });
+
+      expect(() =>
+        deleteSecrets('owner/repo-404', { secretName: 'CLASP_JSON_PROD' }),
+      ).toThrow('process.exit called');
+
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(consoleWarnSpy).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 when deletion fails without HTTP status and only URL contains 404', () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo-404') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        return {
+          stdout: '',
+          stderr:
+            'failed to delete secret CLASP_JSON_PROD (https://api.github.com/repos/owner/repo-404/actions/secrets/CLASP_JSON_PROD): internal server error',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', '', null],
+        } as any;
+      });
+
+      expect(() =>
+        deleteSecrets('owner/repo-404', { secretName: 'CLASP_JSON_PROD' }),
+      ).toThrow('process.exit called');
+
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(consoleWarnSpy).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 when --env does not exist on 404 response', () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        return {
+          stdout: '',
+          stderr: 'HTTP 404: Not Found',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', 'HTTP 404: Not Found', null],
+        } as any;
+      });
+
+      expect(() =>
+        deleteSecrets('owner/repo', {
+          secretName: 'CLASP_JSON_PROD',
+          env: 'typo-env',
+        }),
+      ).toThrow('process.exit called');
+
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['api', 'repos/owner/repo/environments/typo-env'],
+        expect.anything(),
+      );
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Environment "typo-env" was not found'),
+      );
+      expect(mockExit).toHaveBeenCalledWith(1);
+    });
+
+    test('should warn and succeed when --env exists but secret is missing (404)', () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        if (
+          argList[0] === 'api' &&
+          argList[1] === 'repos/owner/repo/environments/prod'
+        ) {
+          return {
+            stdout: JSON.stringify({ name: 'prod' }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['{"name":"prod"}', '', null],
+          } as any;
+        }
+        return {
+          stdout: '',
+          stderr: 'HTTP 404: Not Found',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', 'HTTP 404: Not Found', null],
+        } as any;
+      });
+
+      deleteSecrets('owner/repo', {
+        secretName: 'CLASP_JSON_PROD',
+        env: 'prod',
+      });
+
+      expect(spawnSync).toHaveBeenCalledWith(
+        'gh',
+        ['api', 'repos/owner/repo/environments/prod'],
+        expect.anything(),
+      );
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('CLASP_JSON_PROD'),
+      );
+      expect(mockExit).not.toHaveBeenCalled();
     });
 
     test('should delete only custom secretName when specified (keeping CLASPRC_JSON)', () => {
@@ -448,7 +868,6 @@ describe('uploadSecrets', () => {
   });
 
   describe('path construction', () => {
-    // 環境変数のバックアップとリストア
     const ENV_BACKUP = { ...process.env };
     const PLATFORM_BACKUP = process.platform;
 
@@ -470,7 +889,6 @@ describe('uploadSecrets', () => {
 
       expect(() => uploadSecrets('owner/repo')).toThrow();
 
-      // getClasprcPath -> utils.ts 経由でパスが生成されているか確認
       expect(fs.existsSync).toHaveBeenCalledWith(
         path.join('/fake/home', '.clasprc.json'),
       );
@@ -490,6 +908,13 @@ describe('uploadSecrets', () => {
       expect(fs.existsSync).toHaveBeenCalledWith(
         path.join('C:\\Users\\fake', '.clasprc.json'),
       );
+    });
+
+    test('should fall back to os.homedir() when HOME/USERPROFILE is unset', () => {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      delete process.env.HOME;
+
+      expect(getClasprcPath()).toBe(path.join(os.homedir(), '.clasprc.json'));
     });
   });
 });
