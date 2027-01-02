@@ -248,20 +248,27 @@ function isSecretNotFoundError(error: unknown, secretName: string): boolean {
     ? rawMessage.split(secretName).join('')
     : rawMessage;
 
-  if (/\bHTTP\s+(401|403)\b/i.test(sanitized)) {
-    return false;
-  }
-  if (/\bHTTP\s+404\b/i.test(sanitized)) {
-    return true;
+  // HTTP ステータスが明示されている場合は、404 のときだけ true を返す
+  const httpStatusMatch = sanitized.match(/\bHTTP\s+(\d{3})\b/i);
+  if (httpStatusMatch) {
+    return httpStatusMatch[1] === '404';
   }
 
+  // HTTP ステータスがない場合のメッセージ判定では URL 内のリポジトリ名（例: repo-404）等による誤判定を防ぐ
+  const messageWithoutUrls = sanitized.replace(/https?:\/\/\S+/gi, '');
+
   if (
-    /\b(401|403)\b/.test(sanitized) ||
-    /permission denied|forbidden|unauthorized|authentication/i.test(sanitized)
+    /\b(401|403)\b/.test(messageWithoutUrls) ||
+    /permission denied|forbidden|unauthorized|authentication/i.test(
+      messageWithoutUrls,
+    )
   ) {
     return false;
   }
-  return /\b404\b/.test(sanitized) || /\bnot found\b/i.test(sanitized);
+  return (
+    /\b404\b/.test(messageWithoutUrls) ||
+    /\bnot found\b/i.test(messageWithoutUrls)
+  );
 }
 
 function checkEnvironmentExists(repo: string, envName: string): boolean {

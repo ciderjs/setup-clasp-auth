@@ -600,6 +600,74 @@ describe('uploadSecrets', () => {
       expect(mockExit).not.toHaveBeenCalled();
     });
 
+    test('should exit with code 1 when deletion fails with HTTP 500 for a repository containing 404 in its name', () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo-404') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        return {
+          stdout: '',
+          stderr:
+            'failed to delete secret CLASP_JSON_PROD: HTTP 500 (https://api.github.com/repos/owner/repo-404/actions/secrets/CLASP_JSON_PROD)',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', '', null],
+        } as any;
+      });
+
+      expect(() =>
+        deleteSecrets('owner/repo-404', { secretName: 'CLASP_JSON_PROD' }),
+      ).toThrow('process.exit called');
+
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(consoleWarnSpy).not.toHaveBeenCalled();
+    });
+
+    test('should exit with code 1 when deletion fails without HTTP status and only URL contains 404', () => {
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => {
+        throw new Error('process.exit called');
+      });
+
+      vi.mocked(spawnSync).mockReturnValue({
+        stdout: '',
+        stderr:
+          'failed to delete secret CLASP_JSON_PROD (https://api.github.com/repos/owner/repo-404/actions/secrets/CLASP_JSON_PROD): internal server error',
+        status: 1,
+        error: null,
+        pid: 123,
+        signal: null,
+        output: ['', '', null],
+      } as any);
+
+      expect(() =>
+        deleteSecrets('owner/repo-404', { secretName: 'CLASP_JSON_PROD' }),
+      ).toThrow('process.exit called');
+
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(consoleWarnSpy).not.toHaveBeenCalled();
+    });
+
     test('should exit with code 1 when --env does not exist on 404 response', () => {
       const consoleErrorSpy = vi
         .spyOn(console, 'error')
