@@ -218,9 +218,9 @@ clasp-auth upload owner/repo --yes
 
 v1.0.2 より、パッケージのデフォルトエントリポイント（`@ciderjs/clasp-auth`）は CLI 実行の副作用を持たないライブラリとして分離されました。バリデーションやユーティリティを直接インポートして利用できます。
 
+> **注意**: Vitest の既定設定では `node_modules` 配下のパッケージが外部化されるため、`vi.mock('node:child_process')` や `vi.mock('node:fs')` は `@ciderjs/clasp-auth` 内部の呼び出しには適用されません。利用側プロジェクトのテストでは、`@ciderjs/clasp-auth` 自体を `vi.mock` して副作用のある関数を差し替えてください。
+
 ```typescript
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   checkRepoAccess,
@@ -229,15 +229,18 @@ import {
   validateRepoFormat,
 } from '@ciderjs/clasp-auth';
 
-vi.mock('node:child_process', () => ({
-  spawnSync: vi.fn(),
-}));
-vi.mock('node:fs');
+vi.mock('@ciderjs/clasp-auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@ciderjs/clasp-auth')>();
+  return {
+    ...actual,
+    checkRepoAccess: vi.fn(),
+    uploadSecrets: vi.fn(),
+  };
+});
 
 describe('programmatic usage', () => {
   afterEach(() => {
-    vi.resetAllMocks();
-    vi.restoreAllMocks();
+    vi.clearAllMocks();
   });
 
   test('validates repo format and clasp config', () => {
@@ -258,15 +261,10 @@ describe('programmatic usage', () => {
     ).toBe(true);
   });
 
-  test('checks repo access with mocked spawnSync', () => {
-    vi.mocked(spawnSync).mockReturnValue({
-      stdout: JSON.stringify({ permissions: { push: true } }),
-      stderr: '',
-      status: 0,
-      error: undefined,
-      pid: 123,
-      signal: null,
-      output: [null, '', ''],
+  test('checks repo access with mocked package function', () => {
+    vi.mocked(checkRepoAccess).mockReturnValue({
+      exists: true,
+      canPush: true,
     });
 
     expect(checkRepoAccess('owner/repo')).toEqual({
@@ -275,34 +273,10 @@ describe('programmatic usage', () => {
     });
   });
 
-  test('uploads secrets when valid fixtures exist', () => {
-    vi.mocked(fs.existsSync).mockReturnValue(true);
-    vi.mocked(fs.readFileSync)
-      .mockReturnValueOnce(
-        JSON.stringify({
-          tokens: {
-            default: {
-              type: 'authorized_user',
-              client_id: 'client-id',
-              client_secret: 'client-secret',
-              refresh_token: '1//refresh',
-            },
-          },
-        }),
-      )
-      .mockReturnValueOnce(JSON.stringify({ scriptId: 'my-script-id' }));
-    vi.mocked(spawnSync).mockReturnValue({
-      stdout: '',
-      stderr: '',
-      status: 0,
-      error: undefined,
-      pid: 123,
-      signal: null,
-      output: [null, '', ''],
-    });
+  test('calls uploadSecrets without invoking real gh or reading ~/.clasprc.json', () => {
+    uploadSecrets('owner/repo', { env: 'prod' });
 
-    uploadSecrets('owner/repo');
-    expect(spawnSync).toHaveBeenCalledTimes(2);
+    expect(uploadSecrets).toHaveBeenCalledWith('owner/repo', { env: 'prod' });
   });
 });
 ```
