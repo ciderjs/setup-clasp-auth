@@ -649,16 +649,30 @@ describe('uploadSecrets', () => {
         throw new Error('process.exit called');
       });
 
-      vi.mocked(spawnSync).mockReturnValue({
-        stdout: '',
-        stderr:
-          'failed to delete secret CLASP_JSON_PROD (https://api.github.com/repos/owner/repo-404/actions/secrets/CLASP_JSON_PROD): internal server error',
-        status: 1,
-        error: null,
-        pid: 123,
-        signal: null,
-        output: ['', '', null],
-      } as any);
+      vi.mocked(spawnSync).mockImplementation((_cmd, args) => {
+        const argList = (args ?? []) as string[];
+        if (argList[0] === 'api' && argList[1] === 'repos/owner/repo-404') {
+          return {
+            stdout: JSON.stringify({ permissions: { push: true } }),
+            stderr: '',
+            status: 0,
+            error: null,
+            pid: 123,
+            signal: null,
+            output: ['', '', null],
+          } as any;
+        }
+        return {
+          stdout: '',
+          stderr:
+            'failed to delete secret CLASP_JSON_PROD (https://api.github.com/repos/owner/repo-404/actions/secrets/CLASP_JSON_PROD): internal server error',
+          status: 1,
+          error: null,
+          pid: 123,
+          signal: null,
+          output: ['', '', null],
+        } as any;
+      });
 
       expect(() =>
         deleteSecrets('owner/repo-404', { secretName: 'CLASP_JSON_PROD' }),
